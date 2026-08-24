@@ -43,10 +43,7 @@ To edit the mods config hold L2 down for 2 seconds or press the VR Settings butt
 | OpenXR support, currently developed and tested using Oculus Rift S |
 
 # Planned Features
-- Left handed mode.
-- Optional dual wielding.
 - Possibly manual reloading.
-- Additional comfort options.
 
 
 # DISCLAIMER
