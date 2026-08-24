@@ -37,6 +37,7 @@ To edit the mods config hold L2 down for 2 seconds or press the VR Settings butt
 | Weapon-aligned shooting and crosshair |
 | Two-handed weapon gripping |
 | Independent floating VR hands |
+| Dual-wielding |
 | Physical wrench melee |
 | Physical weapon switching |
 | VR-compatible HUD and menus |
