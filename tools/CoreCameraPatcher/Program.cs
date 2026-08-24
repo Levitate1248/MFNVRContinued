@@ -10,11 +10,14 @@ internal static class Program
     {
         if (args.Length == 4 && args[0] == "--identity-only")
             return PatchReleaseIdentity(args[1], args[2], args[3]);
+        if (args.Length == 3 && args[0] == "--neutralize-turn")
+            return PatchVirtualGamepadTurn(args[1], args[2]);
 
         if (args.Length != 2)
         {
             Console.Error.WriteLine("Usage: CoreCameraPatcher <working-input.dll> <patched-output.dll>");
             Console.Error.WriteLine("   or: CoreCameraPatcher --identity-only <input.dll> <output.dll> <version>");
+            Console.Error.WriteLine("   or: CoreCameraPatcher --neutralize-turn <input.dll> <output.dll>");
             return 2;
         }
 
@@ -111,6 +114,50 @@ internal static class Program
         assembly.Write(Path.GetFullPath(args[1]));
         Console.WriteLine("Patched core to use the separated VR render bridge.");
         return 0;
+    }
+
+    private static int PatchVirtualGamepadTurn(string inputPath, string outputPath)
+    {
+        var assembly = AssemblyDefinition.ReadAssembly(Path.GetFullPath(inputPath),
+            new ReaderParameters { ReadSymbols = false, InMemory = true });
+        var plugin = assembly.MainModule.Types.Single(type =>
+            type.FullName == "MFNVR.MFNVRPlugin");
+        var updateTouch = plugin.Methods.Single(method =>
+            method.Name == "UpdateTouchGamepad" && method.HasBody);
+
+        // UpdateTouchGamepad constructs two Vector2 values in order: left stick, then
+        // right stick. Replace only the right-stick constructor's X argument with 0f.
+        // This is deliberately a one-instruction edit to the known-good camera core.
+        var vectorConstructors = updateTouch.Body.Instructions
+            .Where(instruction => instruction.OpCode == OpCodes.Newobj &&
+                instruction.Operand is MethodReference reference &&
+                reference.DeclaringType.FullName == "UnityEngine.Vector2" &&
+                reference.Name == ".ctor" && reference.Parameters.Count == 2)
+            .ToArray();
+        if (vectorConstructors.Length < 2)
+            throw new InvalidOperationException(
+                "Could not locate the stable core's right-stick Vector2 construction.");
+
+        var rightStickConstructor = vectorConstructors[1];
+        var rightYLoad = rightStickConstructor.Previous;
+        var rightXLoad = rightYLoad?.Previous;
+        if (rightXLoad == null || rightYLoad == null ||
+            !IsLoadLocal(rightXLoad.OpCode) || !IsLoadLocal(rightYLoad.OpCode))
+            throw new InvalidOperationException(
+                "The stable core's right-stick constructor did not match the expected IL.");
+
+        rightXLoad.OpCode = OpCodes.Ldc_R4;
+        rightXLoad.Operand = 0f;
+        assembly.Write(Path.GetFullPath(outputPath));
+        Console.WriteLine("Neutralized virtual-gamepad right-stick X in the stable camera core.");
+        return 0;
+    }
+
+    private static bool IsLoadLocal(OpCode opcode)
+    {
+        return opcode == OpCodes.Ldloc || opcode == OpCodes.Ldloc_S ||
+               opcode == OpCodes.Ldloc_0 || opcode == OpCodes.Ldloc_1 ||
+               opcode == OpCodes.Ldloc_2 || opcode == OpCodes.Ldloc_3;
     }
 
     private static int PatchReleaseIdentity(string inputPath, string outputPath,

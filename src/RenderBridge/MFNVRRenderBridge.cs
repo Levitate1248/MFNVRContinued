@@ -38,10 +38,16 @@ namespace MFNVRBridge
         private static float unshiftedEyeCalibrationHeight;
         private static bool haveHeightCalibrationSample;
         private static bool physicalWeaponSwitching = true;
+        private static bool dualWielding;
         private static bool menuPointerEnabled = true;
+        private static bool smoothTurning;
+        private static float snapTurnAngle = 30f;
+        private static float smoothTurnSpeed = 90f;
+        private static bool snapTurnLatched;
+        private static int configuredTurnFrame = -1;
         // Keep the complete implementation compiled in, but gate it off until its
         // weapon transforms and trigger routing are ready for a future release.
-        private const bool LeftHandedModeAvailable = false;
+        private const bool LeftHandedModeAvailable = true;
         private static bool leftHandedMode;
         private static int DominantHandIndex => leftHandedMode ? 0 : 1;
         private static int SupportHandIndex => leftHandedMode ? 1 : 0;
@@ -71,7 +77,7 @@ namespace MFNVRBridge
         private static int settingsMenuHoveredOption = -1;
         private static int settingsMenuDraggingOption = -1;
         private static bool settingsMenuCloseHovered;
-        private static readonly float[] settingsMenuValues = new float[22];
+        private static readonly float[] settingsMenuValues = new float[24];
         private static readonly System.Drawing.StringFormat SettingsCenteredFormat =
             new System.Drawing.StringFormat
             {
@@ -128,6 +134,8 @@ namespace MFNVRBridge
             new SettingsMenuOption { Label = "Snap Turn Angle", Category = 3, Minimum = 15f, Maximum = 90f },
             new SettingsMenuOption { Label = "Smooth Turn Speed", Category = 3, Minimum = 30f, Maximum = 360f },
             new SettingsMenuOption { Label = "Physical Weapon Switching", Description = "Switch weapons with dominant-grip hip and shoulder holsters", Category = 4, Toggle = true },
+            new SettingsMenuOption { Label = "Left-Handed Mode", Description = "Use the left controller as the dominant weapon and pointer hand", Category = 4, Toggle = true },
+            new SettingsMenuOption { Label = "Dual Wielding", Description = "Use an independent weapon in each hand; physical holsters are always enabled", Category = 4, Toggle = true },
             new SettingsMenuOption { Label = "Player Height", Description = "Additional vertical adjustment in metres", Category = 4, Minimum = -5f, Maximum = 5f },
             new SettingsMenuOption { Label = "Auto Recalibrate Height", Description = "Recalibrate once whenever gameplay loads", Category = 4, Toggle = true },
             new SettingsMenuOption { Label = "Recalibrate Height", Description = "Use the current headset height as neutral standing height", Category = 4, Action = true }
@@ -138,7 +146,7 @@ namespace MFNVRBridge
             "Rendering", "Rendering", "Rendering", "Rendering",
             "Crosshair", "Crosshair", "Crosshair",
             "HUD", "HUD", "HUD", "MainMenu", "MainMenu", "UI", "UI",
-            "Camera", "Turning", "Turning", "Turning", "Controls", "Player", "Player", ""
+            "Camera", "Turning", "Turning", "Turning", "Controls", "Controls", "Controls", "Player", "Player", ""
         };
 
         private static readonly string[] SettingsMenuConfigKeys =
@@ -148,13 +156,13 @@ namespace MFNVRBridge
             "Distance", "Scale", "HeightOffset", "Distance", "Scale",
             "UIScreens", "MenuPointer", "InteractionCameraMovement",
             "SmoothTurning", "SnapAngle", "SmoothTurnSpeed",
-            "PhysicalWeaponSwitching", "HeightOffset", "AutoRecalibrateHeight", ""
+            "PhysicalWeaponSwitching", "LeftHandedMode", "DualWielding", "HeightOffset", "AutoRecalibrateHeight", ""
         };
 
         private static readonly float[] SettingsMenuDefaults =
         {
             1f, 0f, 0.7f, 80f, 1f, 1.08f, 0.011f, 1000f, 0.78f, 0f,
-            10f, 1f, 1f, 1f, 0f, 0f, 30f, 90f, 1f, 0f, 0f, 0f
+            10f, 1f, 1f, 1f, 0f, 0f, 30f, 90f, 1f, 0f, 0f, 0f, 0f, 0f
         };
 
         private static Camera menuSource;
@@ -279,9 +287,9 @@ namespace MFNVRBridge
         private static Transform rightWrist;
         private static Transform leftHandRoot;
         private static Transform leftWrist;
-        private static Transform mirroredDominantWrist;
-        private static Vector3 originalDominantWristScale;
-        private static bool dominantWristMirrored;
+        private static Transform mirroredDominantItemRoot;
+        private static Vector3 originalDominantItemScale;
+        private static bool dominantItemMirrored;
         private static readonly List<KeyValuePair<Renderer, Material[]>>
             mirroredDominantMaterialRestores =
                 new List<KeyValuePair<Renderer, Material[]>>();
@@ -335,6 +343,8 @@ namespace MFNVRBridge
         private static Quaternion leftGripWorldRotation;
         private static Vector3 leftAimWorldPosition;
         private static Quaternion leftAimWorldRotation;
+        private static Vector3 leftGripLocalPosition;
+        private static Quaternion leftAimLocalRotation;
         private static Vector3 rightGripLocalPosition;
         private static Quaternion rightGripLocalRotation;
         private static Vector3 rightAimLocalPosition;
@@ -358,8 +368,51 @@ namespace MFNVRBridge
         private static bool behindHeadInputHookInstalled;
         private static Gamepad behindHeadGamepad;
         private static bool behindHeadFilesUpLatched;
-        private static bool previousPhysicalWeaponGripPressed;
+        private static readonly bool[] previousHolsterGripPressed = new bool[2];
         private static bool suppressNormalRightGripWeaponSwitch;
+        private static Transform offHandAnchor;
+        private static ItemInHand offHandItem;
+        private static InventoryItem offHandInventoryItem = InventoryItem.NONE;
+        private static Transform offHandWrist;
+        private static Renderer[] offHandItemMeshRenderers = new Renderer[0];
+        private static bool offHandMirrored;
+        private static Vector3 originalOffHandScale;
+        private static readonly List<KeyValuePair<Renderer, Material[]>>
+            mirroredOffHandMaterialRestores =
+                new List<KeyValuePair<Renderer, Material[]>>();
+        private static bool previousOffHandTriggerPressed;
+        private static readonly bool[] previousHandReloadStickPressed = new bool[2];
+        private static float nextOffHandFireTime;
+        private static float offHandMuzzleFlashUntil;
+        private static EquippedManager offHandAmmoManager;
+        private static int offHandRolodexerLoaded;
+        private static int offHandShotgunLoaded;
+        private static bool offHandRolodexerInitialized;
+        private static bool offHandShotgunInitialized;
+        private static bool offHandReloading;
+        private static float offHandShotgunAutoReloadTime;
+        private static float offHandReloadStartTime;
+        private static float offHandReloadCompleteTime;
+        private static float offHandReloadFirstSoundTime;
+        private static float offHandReloadSecondSoundTime;
+        private static bool offHandReloadFirstSoundPlayed;
+        private static bool offHandReloadSecondSoundPlayed;
+        private static bool offHandReloadIsAmmoSwap;
+        private static InventoryItem offHandReloadAmmoItem = InventoryItem.NONE;
+        private static int offHandReloadPendingAmount;
+        private static AmmoReadoutManager offHandAmmoHud;
+        private static AmmoReadoutManager offHandAmmoHudSource;
+        private static InventoryItem offHandAmmoHudStyle = InventoryItem.NONE;
+        private static bool offHandAmmoHudVisible;
+        private static readonly FieldInfo rolodexerReloadSoundField =
+            AccessTools.Field(typeof(EquippedManager), "rolodexerReload");
+        private static readonly FieldInfo rolodexerClipSwapSoundField =
+            AccessTools.Field(typeof(EquippedManager), "rolodexerClipSwap");
+        private static readonly FieldInfo shotgunReloadSoundField =
+            AccessTools.Field(typeof(EquippedManager), "shotgunReload");
+        private static bool offHandProjectileOverride;
+        private static Vector3 offHandProjectileDirection;
+        private static Vector3 offHandProjectileTarget;
         private static readonly MethodInfo openFilesGamepadMethod = AccessTools.Method(
             typeof(Player), "OpenMenuGamepad");
         private static Vector3 gunRayOrigin;
@@ -378,6 +431,8 @@ namespace MFNVRBridge
         private const float GunAimYawCorrectionDegrees = 6.0f;
         private static GameObject muzzleSight;
         private static Material muzzleSightMaterial;
+        private static GameObject offHandMuzzleSight;
+        private static Material offHandMuzzleSightMaterial;
         private static readonly FieldInfo wrenchHitSoundField = typeof(EquippedManager).GetField(
             "wrenchHit", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
         private static bool wrenchSampleValid;
@@ -399,6 +454,23 @@ namespace MFNVRBridge
         private static int lastWrenchPhysicsFrame = -1;
         private static readonly RaycastHit[] wrenchSweepHits = new RaycastHit[64];
         private static readonly Collider[] wrenchOverlapColliders = new Collider[64];
+        private static bool offHandWrenchSampleValid;
+        private static Vector3 offHandWrenchTipOffsetInAimSpace;
+        private static Vector3 previousOffHandWrenchPhysicalTipLocal;
+        private static Vector3 previousOffHandWrenchGripLocal;
+        private static float previousOffHandWrenchSampleTime;
+        private static bool offHandWrenchSwingActive;
+        private static Vector3 offHandWrenchSwingStartTipLocal;
+        private static Vector3 offHandWrenchSwingStartGripLocal;
+        private static float offHandWrenchSwingStartTime;
+        private static float offHandWrenchSwingDistance;
+        private static float offHandWrenchGripDistance;
+        private static float offHandWrenchSwingPeakSpeed;
+        private static float offHandWrenchGripPeakSpeed;
+        private static float lastOffHandWrenchDamageTime = -999f;
+        private static int lastOffHandWrenchPhysicsFrame = -1;
+        private static readonly RaycastHit[] offHandWrenchSweepHits = new RaycastHit[64];
+        private static readonly Collider[] offHandWrenchOverlapColliders = new Collider[64];
         private static readonly RaycastHit[] interactionAssistHits = new RaycastHit[64];
         private static InventoryInWorld physicalInventory;
         private static InventoryRowOfSquares[] physicalInventoryRows;
@@ -561,7 +633,7 @@ namespace MFNVRBridge
             calibratedHeightOffset = 0f;
             playerHeightOffset = calibratedSliderValue;
             pendingAutoHeightCalibration = false;
-            CommitCapturedSetting(19, calibratedSliderValue);
+            CommitCapturedSetting(21, calibratedSliderValue);
             Debug.Log("MFNVR: Player Height slider recalibrated to vanilla camera; value=" +
                       calibratedSliderValue.ToString("0.###") + "m, target=" +
                       vanillaCameraCalibrationHeight.ToString("0.###") + "m.");
@@ -592,8 +664,23 @@ namespace MFNVRBridge
         public static void ApplyPhysicalWeaponSwitchingSettings(bool enabled)
         {
             physicalWeaponSwitching = enabled;
-            previousPhysicalWeaponGripPressed = false;
-            suppressNormalRightGripWeaponSwitch = enabled;
+            suppressNormalRightGripWeaponSwitch = enabled || dualWielding;
+        }
+
+        public static void ApplyDualWieldingSettings(bool enabled)
+        {
+            if (dualWielding == enabled)
+                return;
+            dualWielding = enabled;
+            suppressNormalRightGripWeaponSwitch = physicalWeaponSwitching || enabled;
+            if (!enabled)
+            {
+                DestroyOffHandWeapon();
+                offHandInventoryItem = InventoryItem.NONE;
+            }
+            settingsMenuTextureDirty = true;
+            settingsRevision++;
+            Debug.Log("MFNVR: dual wielding " + (enabled ? "enabled" : "disabled") + ".");
         }
 
         public static void ApplyMenuPointerSettings(bool enabled)
@@ -610,6 +697,14 @@ namespace MFNVRBridge
             }
         }
 
+        public static void ApplyTurningSettings(bool smooth, float snapAngle, float smoothSpeed)
+        {
+            smoothTurning = smooth;
+            snapTurnAngle = Mathf.Clamp(snapAngle, 15f, 90f);
+            smoothTurnSpeed = Mathf.Clamp(smoothSpeed, 30f, 360f);
+            snapTurnLatched = false;
+        }
+
         public static void ApplyLeftHandedSettings(bool enabled)
         {
             enabled = LeftHandedModeAvailable && enabled;
@@ -619,6 +714,7 @@ namespace MFNVRBridge
             var wasEmptyHandRig = motionItemIsEmptyHandRig;
             if (itemToRebind != null)
                 RestorePreviousItem();
+            DestroyOffHandWeapon();
             DestroyCachedCharacterHandVisuals();
             leftHandedMode = enabled;
             previousInventoryTriggerPressed = false;
@@ -628,7 +724,8 @@ namespace MFNVRBridge
             previousFlatMenuTriggerPressed = false;
             previousFlatMenuPrimaryPressed = false;
             previousFlatMenuLeftTriggerPressed = false;
-            previousPhysicalWeaponGripPressed = false;
+            previousHolsterGripPressed[0] = false;
+            previousHolsterGripPressed[1] = false;
             previousLeftGripPressed = false;
             ReleaseSupportGrip(false);
             if (itemToRebind != null && !wasEmptyHandRig)
@@ -902,6 +999,7 @@ namespace MFNVRBridge
                 else
                 {
                     ApplyTrackedTransforms();
+                    UpdateOffHandTrackedPose();
                 }
             }
 
@@ -1034,6 +1132,7 @@ namespace MFNVRBridge
             if (!motionContextValid)
             {
                 motionPoseValid = false;
+                SetOffHandAmmoHudVisible(false);
                 if (menuPointerRuntimeActive)
                     ResetMenuPointerInteraction();
                 return false;
@@ -1045,14 +1144,17 @@ namespace MFNVRBridge
                 RefreshControllerPoses();
                 if (settingsMenuOpen)
                 {
+                    SetOffHandAmmoHudVisible(false);
                     if (menuPointerRuntimeActive)
                         ResetMenuPointerInteraction();
                     return false;
                 }
+                UpdateConfiguredTurning(player, physicalInventoryActive || uiModeActive);
                 UpdatePhysicalWeaponSwitching(player, physicalInventoryActive);
                 var menuPointerActive = motionPoseValid && menuPointerContext;
                 if (menuPointerActive)
                 {
+                    SetOffHandAmmoHudVisible(false);
                     motionManager = player.GetEquipManager();
                     BindHeldItemOrEmptyHands(motionManager);
                     UpdateMenuPointerInteraction(player, inventory);
@@ -1063,6 +1165,7 @@ namespace MFNVRBridge
                     ResetMenuPointerInteraction();
                 if (physicalInventoryActive)
                 {
+                    SetOffHandAmmoHudVisible(false);
                     EnsurePhysicalInventoryState(inventory);
                     return false;
                 }
@@ -1072,7 +1175,13 @@ namespace MFNVRBridge
                 BindHeldItemOrEmptyHands(motionManager);
                 UpdateTwoHandGrip();
                 ApplyTrackedTransforms();
+                UpdateOffHandTrackedPose();
+                UpdateOffHandReload(player);
+                UpdateDualWieldReloadInput(player);
+                UpdateOffHandWeaponInput(player);
+                UpdateOffHandAmmoHud(player);
                 UpdatePhysicalWrenchDamage();
+                UpdateOffHandPhysicalWrenchDamage();
                 return motionPoseValid && motionItem != null;
             }
             catch (Exception exception)
@@ -1084,6 +1193,44 @@ namespace MFNVRBridge
                     Debug.LogWarning("MFNVR floating-hand update failed: " + exception);
                 }
                 return false;
+            }
+        }
+
+        private static void UpdateConfiguredTurning(Player player, bool blocked)
+        {
+            if (configuredTurnFrame == Time.frameCount)
+                return;
+            configuredTurnFrame = Time.frameCount;
+            if (blocked || player == null || !player.gameObject.activeInHierarchy)
+            {
+                snapTurnLatched = false;
+                return;
+            }
+
+            float stickX, stickY, trigger, squeeze;
+            int primary, secondary, stickClick, menu;
+            if (MFN_GetControllerInput(1, out stickX, out stickY, out trigger,
+                    out squeeze, out primary, out secondary, out stickClick,
+                    out menu) == 0)
+                return;
+            var stick = ApplyVirtualGamepadStickDeadzone(new Vector2(stickX, stickY));
+            if (smoothTurning)
+            {
+                snapTurnLatched = false;
+                if (Mathf.Abs(stick.x) > 0.001f)
+                    player.RotateCamera(stick.x * smoothTurnSpeed * Time.deltaTime, 0f);
+                return;
+            }
+
+            if (Mathf.Abs(stick.x) <= 0.35f)
+            {
+                snapTurnLatched = false;
+                return;
+            }
+            if (!snapTurnLatched && Mathf.Abs(stick.x) >= 0.70f)
+            {
+                player.RotateCamera(Mathf.Sign(stick.x) * snapTurnAngle, 0f);
+                snapTurnLatched = true;
             }
         }
 
@@ -1152,11 +1299,240 @@ namespace MFNVRBridge
                     BindingFlags.Static | BindingFlags.NonPublic));
                 if (swapWeaponRight != null && physicalSwitchPrefix.method != null)
                     harmony.Patch(swapWeaponRight, prefix: physicalSwitchPrefix);
+                var movementFlip = AccessTools.Method(typeof(Player), "MovementFlip");
+                var dualWieldFlipPrefix = new HarmonyMethod(typeof(RenderBridge).GetMethod(
+                    nameof(SuppressDualWieldSupportTriggerFlipPrefix),
+                    BindingFlags.Static | BindingFlags.NonPublic));
+                if (movementFlip != null && dualWieldFlipPrefix.method != null)
+                    harmony.Patch(movementFlip, prefix: dualWieldFlipPrefix);
+                var flipCurrentItem = AccessTools.Method(typeof(EquippedManager),
+                    "FlipCurentItem");
+                var occupiedOffHandFlipPrefix = new HarmonyMethod(typeof(RenderBridge).GetMethod(
+                    nameof(SuppressOccupiedDualWieldFlipPrefix),
+                    BindingFlags.Static | BindingFlags.NonPublic));
+                if (flipCurrentItem != null && occupiedOffHandFlipPrefix.method != null)
+                    harmony.Patch(flipCurrentItem, prefix: occupiedOffHandFlipPrefix);
+                var reloadItem = AccessTools.Method(typeof(Player), "ReloadItem");
+                var dualWieldReloadPrefix = new HarmonyMethod(typeof(RenderBridge).GetMethod(
+                    nameof(DualWieldReloadPrefix), BindingFlags.Static | BindingFlags.NonPublic));
+                if (reloadItem != null && dualWieldReloadPrefix.method != null)
+                    harmony.Patch(reloadItem, prefix: dualWieldReloadPrefix);
                 Debug.Log("MFNVR: direct projectile, reticle, and physical-wrench patches installed.");
             }
             catch (Exception exception)
             {
                 Debug.LogError("MFNVR: could not install direct gun-ray patches: " + exception);
+            }
+        }
+
+        private static bool DualWieldReloadPrefix(Player __instance,
+            InputAction.CallbackContext context)
+        {
+            try
+            {
+                if (!dualWielding || __instance == null || __instance != Player.current ||
+                    settingsMenuOpen || IsPhysicalInventoryActive() || IsUiModeActive() ||
+                    IsCutsceneActive())
+                    return true;
+
+                if (!__instance.GetControlsEnabled())
+                    return true;
+
+                // MFN binds Reload to Xbox X. Dual wielding handles the two reloads
+                // directly from raw OpenXR input instead: each weapon reloads from its
+                // own physical thumbstick click (R3 for right, L3 for left). Suppress
+                // only our virtual gamepad's X
+                // callback so keyboard and other real input devices remain untouched.
+                var control = context.control;
+                return control == null || control.device != behindHeadGamepad;
+            }
+            catch (Exception exception)
+            {
+                Debug.LogWarning("MFNVR: dual-wield reload input failed: " + exception);
+                return false;
+            }
+        }
+
+        private static bool IsReloadableDualWieldGun(InventoryItem item)
+        {
+            return item == InventoryItem.BoxingGloveGun ||
+                   item == InventoryItem.BoxingGloveShotgun;
+        }
+
+        private static void ResetOffHandAmmoForNewManager(EquippedManager manager)
+        {
+            if (ReferenceEquals(offHandAmmoManager, manager))
+                return;
+            offHandAmmoManager = manager;
+            offHandRolodexerLoaded = 0;
+            offHandShotgunLoaded = 0;
+            offHandRolodexerInitialized = false;
+            offHandShotgunInitialized = false;
+            offHandReloading = false;
+            offHandShotgunAutoReloadTime = 0f;
+            offHandReloadStartTime = 0f;
+            offHandReloadFirstSoundTime = 0f;
+            offHandReloadSecondSoundTime = 0f;
+            offHandReloadFirstSoundPlayed = false;
+            offHandReloadSecondSoundPlayed = false;
+            offHandReloadIsAmmoSwap = false;
+            offHandReloadAmmoItem = InventoryItem.NONE;
+            offHandReloadPendingAmount = 0;
+        }
+
+        private static bool TryStartOffHandReload(EquippedManager manager)
+        {
+            if (manager == null || offHandReloading)
+                return false;
+            var ammoItem = offHandInventoryItem == InventoryItem.BoxingGloveGun
+                ? InventoryItem.LetterAmmo
+                : offHandInventoryItem == InventoryItem.BoxingGloveShotgun
+                    ? InventoryItem.LetterShotgunAmmo
+                    : InventoryItem.NONE;
+            if (ammoItem == InventoryItem.NONE)
+                return false;
+
+            int replacementAmount;
+            if (!TryTakeIndependentOffHandAmmo(manager, ammoItem,
+                    out replacementAmount))
+            {
+                Debug.Log("MFNVR: off-hand reload requested but no independent " +
+                          ammoItem + " ammunition was available.");
+                return false;
+            }
+
+            var currentAmount = GetOffHandLoadedAmount(ammoItem);
+            if (currentAmount > 0)
+                InventoryManager.AddToInventory(ammoItem, string.Empty,
+                    currentAmount, 0);
+            SetOffHandLoadedAmount(ammoItem, 0);
+
+            offHandReloading = true;
+            offHandReloadAmmoItem = ammoItem;
+            offHandReloadPendingAmount = replacementAmount;
+            offHandReloadStartTime = Time.realtimeSinceStartup;
+            offHandReloadCompleteTime = offHandReloadStartTime +
+                                        (ammoItem == InventoryItem.LetterAmmo ? 0.9f : 0.75f);
+            offHandReloadIsAmmoSwap = ammoItem == InventoryItem.LetterAmmo &&
+                                      currentAmount > 0;
+            // Match the authored animation-event order instead of playing one sound when
+            // our ammo timer ends. A non-empty Rolodexer first ejects the old clip and then
+            // inserts the new one; an empty Rolodexer and the shotgun have one reload cue.
+            offHandReloadFirstSoundTime = offHandReloadStartTime +
+                (ammoItem == InventoryItem.LetterAmmo
+                    ? (offHandReloadIsAmmoSwap ? 0.20f : 0.36f)
+                    : 0.20f);
+            offHandReloadSecondSoundTime = offHandReloadIsAmmoSwap
+                ? offHandReloadStartTime + 0.52f
+                : 0f;
+            offHandReloadFirstSoundPlayed = false;
+            offHandReloadSecondSoundPlayed = !offHandReloadIsAmmoSwap;
+            nextOffHandFireTime = Mathf.Max(nextOffHandFireTime,
+                offHandReloadCompleteTime);
+            if (offHandItem != null && offHandItem.myAnimator != null)
+            {
+                PrepareOffHandAnimator();
+                if (ammoItem == InventoryItem.LetterAmmo)
+                {
+                    var trigger = currentAmount > 0 ? "SwapAmmo" : "Reload";
+                    offHandItem.myAnimator.ResetTrigger("SwapAmmo");
+                    offHandItem.myAnimator.ResetTrigger("Reload");
+                    offHandItem.myAnimator.SetTrigger(trigger);
+                }
+                else
+                {
+                    // This shell is authored as part of the reload animation. It must be
+                    // active before the state begins or it simply pops into the chamber
+                    // after the visible insertion movement has already passed.
+                    offHandItem.SetAmmoStateHere();
+                    offHandItem.myAnimator.Play("ShotgunInHandReload", 0, 0f);
+                }
+            }
+            return true;
+        }
+
+        private static void UpdateOffHandReload(Player player)
+        {
+            var now = Time.realtimeSinceStartup;
+            if (offHandShotgunAutoReloadTime > 0f &&
+                now >= offHandShotgunAutoReloadTime)
+            {
+                offHandShotgunAutoReloadTime = 0f;
+                if (player != null && offHandItem != null &&
+                    offHandInventoryItem == InventoryItem.BoxingGloveShotgun &&
+                    SaveData.GetPermanentData("InfiniteAmmo") == 0)
+                {
+                    ResetOffHandAmmoForNewManager(player.GetEquipManager());
+                    TryStartOffHandReload(player.GetEquipManager());
+                }
+            }
+            if (!offHandReloading)
+                return;
+            var manager = player != null ? player.GetEquipManager() : null;
+            if (!offHandReloadFirstSoundPlayed && now >= offHandReloadFirstSoundTime)
+            {
+                if (offHandItem != null)
+                {
+                    if (offHandReloadIsAmmoSwap)
+                        offHandItem.SetAmmoStateGone();
+                    else
+                        offHandItem.SetAmmoStateHere();
+                }
+                PlayOffHandReloadSound(manager, offHandReloadAmmoItem,
+                    offHandReloadIsAmmoSwap);
+                offHandReloadFirstSoundPlayed = true;
+            }
+            if (!offHandReloadSecondSoundPlayed && now >= offHandReloadSecondSoundTime)
+            {
+                if (offHandItem != null)
+                    offHandItem.SetAmmoStateHere();
+                PlayOffHandReloadSound(manager, offHandReloadAmmoItem, false);
+                offHandReloadSecondSoundPlayed = true;
+            }
+            if (now < offHandReloadCompleteTime)
+                return;
+            if (offHandReloadPendingAmount > 0)
+            {
+                SetOffHandLoadedAmount(offHandReloadAmmoItem,
+                    offHandReloadPendingAmount);
+                if (offHandItem != null)
+                    offHandItem.SetAmmoStateHere();
+                try { MFN_ApplyControllerHaptic(SupportHandIndex, 0.45f, 0.055f, 0f); }
+                catch (EntryPointNotFoundException) { }
+            }
+            offHandReloading = false;
+            offHandReloadStartTime = 0f;
+            offHandReloadFirstSoundTime = 0f;
+            offHandReloadSecondSoundTime = 0f;
+            offHandReloadFirstSoundPlayed = false;
+            offHandReloadSecondSoundPlayed = false;
+            offHandReloadIsAmmoSwap = false;
+            offHandReloadAmmoItem = InventoryItem.NONE;
+            offHandReloadPendingAmount = 0;
+        }
+
+        private static void PlayOffHandReloadSound(EquippedManager manager,
+            InventoryItem ammoItem, bool clipSwap)
+        {
+            if (manager == null)
+                return;
+            try
+            {
+                var field = clipSwap
+                    ? rolodexerClipSwapSoundField
+                    : ammoItem == InventoryItem.LetterAmmo
+                        ? rolodexerReloadSoundField
+                    : shotgunReloadSoundField;
+                var audioAdjuster = field != null ? field.GetValue(manager) : null;
+                var play = audioAdjuster != null
+                    ? AccessTools.Method(audioAdjuster.GetType(), "PlayAllSources")
+                    : null;
+                play?.Invoke(audioAdjuster, null);
+            }
+            catch (Exception exception)
+            {
+                Debug.LogWarning("MFNVR: off-hand reload sound failed: " +
+                    exception.Message);
             }
         }
 
@@ -1273,12 +1649,14 @@ namespace MFNVRBridge
                 // mode that value comes only from the physical left trigger. The physical
                 // right trigger stays raw for support-hand inventory and action-menu use,
                 // preventing either trigger from also flipping/firing the weapon.
+                var remappedRightStick = ApplyVirtualGamepadStickDeadzone(
+                    new Vector2(rightX, rightY));
+                remappedRightStick.x = 0f;
                 var state = new GamepadState
                 {
                     leftStick = ApplyVirtualGamepadStickDeadzone(
                         new Vector2(leftX, leftY)),
-                    rightStick = ApplyVirtualGamepadStickDeadzone(
-                        new Vector2(rightX, rightY)),
+                    rightStick = remappedRightStick,
                     leftTrigger = 0f,
                     rightTrigger = ApplyVirtualGamepadTriggerDeadzone(leftTrigger)
                 };
@@ -1326,6 +1704,33 @@ namespace MFNVRBridge
             return Mathf.Clamp01((value - deadzone) / (1f - deadzone));
         }
 
+        private static bool SuppressDualWieldSupportTriggerFlipPrefix()
+        {
+            if (!dualWielding || offHandInventoryItem == InventoryItem.NONE ||
+                settingsMenuOpen || IsUiModeActive())
+                return true;
+
+            float stickX, stickY, trigger, squeeze;
+            int primary, secondary, stickClick, menu;
+            var haveInput = MFN_GetControllerInput(SupportHandIndex, out stickX, out stickY,
+                out trigger, out squeeze, out primary, out secondary,
+                out stickClick, out menu) != 0;
+            // MovementFlip is MFN's actual vanilla gun-flip callback. Ignore it only when
+            // the occupied independent hand's raw trigger caused this invocation. Mouse,
+            // keyboard and the ordinary empty support hand retain the original callback.
+            return !haveInput || trigger < 0.50f;
+        }
+
+        private static bool SuppressOccupiedDualWieldFlipPrefix(EquippedManager __instance)
+        {
+            // With an item in the independent slot there is no ordinary free support hand:
+            // its trigger belongs exclusively to that item. Stop the animation at MFN's
+            // final equip-manager entry point so every input route obeys the same rule.
+            return !(dualWielding && offHandInventoryItem != InventoryItem.NONE &&
+                     __instance != null && __instance == motionManager &&
+                     !settingsMenuOpen && !IsUiModeActive());
+        }
+
         private static void SuppressBehindHeadWalkingBeforeInputUpdate()
         {
             // The stable camera core queues its complete virtual-gamepad state from
@@ -1367,6 +1772,14 @@ namespace MFNVRBridge
                 return;
             if (leftHandDpadMode)
                 InputSystem.QueueDeltaStateEvent(gamepad.leftStick, Vector2.zero);
+            // Once the dual-wield left slot contains an item, its physical trigger is
+            // reserved for that independent hand. MFN's virtual Xbox translation would
+            // otherwise expose the same pull as Left Trigger and run the dominant gun's
+            // vanilla flip/secondary animation. Keep that translated action only while
+            // the slot is NONE and the player has their ordinary empty left hand.
+            if (dualWielding && !leftHandedMode &&
+                offHandInventoryItem != InventoryItem.NONE && !IsUiModeActive())
+                InputSystem.QueueDeltaStateEvent(gamepad.leftTrigger, 0f);
             // The menu pointer reads raw OpenXR input before MFN's virtual Xbox layer.
             // Suppress the translated copies while it is active so one trigger pull cannot
             // both click the pointed target and activate the old gamepad selection.
@@ -1408,7 +1821,7 @@ namespace MFNVRBridge
         private static bool SuppressVirtualRightGripWeaponSwitchPrefix(
             InputAction.CallbackContext context)
         {
-            if (!physicalWeaponSwitching)
+            if (!physicalWeaponSwitching && !dualWielding)
                 return true;
             var control = context.control;
             // Direct calls made by MFN for the mouse wheel carry a default context and
@@ -1420,25 +1833,45 @@ namespace MFNVRBridge
         private static void UpdatePhysicalWeaponSwitching(Player player,
             bool physicalInventoryActive)
         {
-            suppressNormalRightGripWeaponSwitch = physicalWeaponSwitching;
-            if (!physicalWeaponSwitching)
+            suppressNormalRightGripWeaponSwitch = physicalWeaponSwitching || dualWielding;
+            if (!suppressNormalRightGripWeaponSwitch)
             {
-                previousPhysicalWeaponGripPressed = false;
+                previousHolsterGripPressed[0] = false;
+                previousHolsterGripPressed[1] = false;
                 return;
             }
+            if (player == null || !motionPoseValid || physicalInventoryActive ||
+                IsUiModeActive() || IsCutsceneActive())
+                return;
 
+            if (dualWielding)
+            {
+                UpdatePhysicalHolsterForHand(player, 0);
+                UpdatePhysicalHolsterForHand(player, 1);
+            }
+            else
+            {
+                UpdatePhysicalHolsterForHand(player, DominantHandIndex);
+                previousHolsterGripPressed[SupportHandIndex] = false;
+            }
+        }
+
+        private static void UpdatePhysicalHolsterForHand(Player player, int physicalHand)
+        {
             float stickX, stickY, trigger, squeeze;
             int primary, secondary, stickClick, menu;
-            var haveInput = MFN_GetControllerInput(DominantHandIndex, out stickX, out stickY,
+            var haveInput = MFN_GetControllerInput(physicalHand, out stickX, out stickY,
                 out trigger, out squeeze, out primary, out secondary,
                 out stickClick, out menu) != 0;
             var gripPressed = haveInput && squeeze >= 0.72f;
-            var gripStarted = gripPressed && !previousPhysicalWeaponGripPressed;
-            previousPhysicalWeaponGripPressed = gripPressed;
-            if (!gripStarted || player == null || !motionPoseValid ||
-                physicalInventoryActive || IsUiModeActive() || IsCutsceneActive())
+            var gripStarted = gripPressed && !previousHolsterGripPressed[physicalHand];
+            previousHolsterGripPressed[physicalHand] = gripPressed;
+            if (!gripStarted)
                 return;
 
+            var handPosition = physicalHand == DominantHandIndex
+                ? rightGripWorldPosition
+                : leftGripWorldPosition;
             var headPosition = (worldLeftEyePosition + worldRightEyePosition) * 0.5f;
             var headRotation = Quaternion.Slerp(worldLeftEyeRotation,
                 worldRightEyeRotation, 0.5f);
@@ -1448,34 +1881,41 @@ namespace MFNVRBridge
                 forward = motionRigRotation * Vector3.forward;
             forward.Normalize();
             var right = Vector3.Cross(Vector3.up, forward).normalized;
-
-            // Head-relative body anchors make the zones follow room-scale movement and
-            // the player's current facing direction without depending on MFN's flat
-            // camera yaw. The radii are deliberately generous enough for Rift Touch.
-            var dominantSide = leftHandedMode ? -1f : 1f;
-            var hip = headPosition + right * (0.25f * dominantSide) -
+            var side = physicalHand == 0 ? -1f : 1f;
+            var hip = headPosition + right * (0.25f * side) -
                 Vector3.up * 0.56f - forward * 0.03f;
-            var shoulder = headPosition + right * (0.20f * dominantSide) -
+            var shoulder = headPosition + right * (0.20f * side) -
                 Vector3.up * 0.10f - forward * 0.25f;
-            var hipDistance = Vector3.Distance(rightGripWorldPosition, hip);
-            var shoulderDistance = Vector3.Distance(rightGripWorldPosition, shoulder);
 
-            if (hipDistance <= 0.30f)
+            if (Vector3.Distance(handPosition, hip) <= 0.30f)
             {
-                CyclePhysicalWeapon(player, new[]
+                var cycle = new[]
                 {
                     InventoryItem.Wrench,
-                    InventoryItem.LetterGrenade
-                }, leftHandedMode ? "left hip" : "right hip");
+                    InventoryItem.LetterGrenade,
+                    InventoryItem.NONE
+                };
+                if (physicalHand == DominantHandIndex)
+                    CyclePhysicalWeapon(player, cycle,
+                        physicalHand == 0 ? "left hip" : "right hip");
+                else
+                    CycleOffHandWeapon(player, cycle,
+                        physicalHand == 0 ? "left hip" : "right hip");
             }
-            else if (shoulderDistance <= 0.34f)
+            else if (Vector3.Distance(handPosition, shoulder) <= 0.34f)
             {
-                CyclePhysicalWeapon(player, new[]
+                var cycle = new[]
                 {
                     InventoryItem.BoxingGloveGun,
                     InventoryItem.BoxingGloveShotgun,
                     InventoryItem.FinalGun
-                }, leftHandedMode ? "left shoulder" : "right shoulder");
+                };
+                if (physicalHand == DominantHandIndex)
+                    CyclePhysicalWeapon(player, cycle,
+                        physicalHand == 0 ? "left shoulder" : "right shoulder");
+                else
+                    CycleOffHandWeapon(player, cycle,
+                        physicalHand == 0 ? "left shoulder" : "right shoulder");
             }
         }
 
@@ -1503,6 +1943,8 @@ namespace MFNVRBridge
 
         private static bool PhysicalWeaponIsAvailable(InventoryItem item)
         {
+            if (item == InventoryItem.NONE)
+                return true;
             if (item == InventoryItem.LetterGrenade &&
                 SaveData.GetPermanentData("InfiniteAmmo") == 1)
                 return true;
@@ -1511,6 +1953,13 @@ namespace MFNVRBridge
 
         private static void EquipPhysicalWeapon(Player player, InventoryItem item)
         {
+            if (item == InventoryItem.NONE)
+            {
+                var manager = player != null ? player.GetEquipManager() : null;
+                if (manager != null)
+                    manager.UnEquipItem();
+                return;
+            }
             var context = default(InputAction.CallbackContext);
             switch (item)
             {
@@ -1530,6 +1979,147 @@ namespace MFNVRBridge
                     player.EquipWeapon5(context);
                     break;
             }
+        }
+
+        private static void CycleOffHandWeapon(Player player, InventoryItem[] cycle,
+            string holsterName)
+        {
+            if (!dualWielding || player == null)
+                return;
+            var currentIndex = Array.IndexOf(cycle, offHandInventoryItem);
+            for (var offset = currentIndex >= 0 ? 1 : 0; offset < cycle.Length; offset++)
+            {
+                var index = currentIndex >= 0
+                    ? (currentIndex + offset) % cycle.Length
+                    : offset;
+                var candidate = cycle[index];
+                if (!PhysicalWeaponIsAvailable(candidate))
+                    continue;
+                offHandInventoryItem = candidate;
+                RebuildOffHandWeapon(player.GetEquipManager());
+                Debug.Log("MFNVR: " + holsterName + " selected " + candidate +
+                    " for the independent " + (SupportHandIndex == 0 ? "left" : "right") +
+                    " hand.");
+                return;
+            }
+        }
+
+        private static void RebuildOffHandWeapon(EquippedManager manager)
+        {
+            DestroyOffHandWeapon();
+            if (!dualWielding || offHandInventoryItem == InventoryItem.NONE ||
+                manager == null || equippedItemsField == null)
+                return;
+            try
+            {
+                var prefabs = equippedItemsField.GetValue(manager) as ItemInHand[];
+                var prefabIndex = (int)offHandInventoryItem;
+                if (prefabs == null || prefabIndex < 0 || prefabIndex >= prefabs.Length ||
+                    prefabs[prefabIndex] == null)
+                    return;
+                if (offHandAnchor == null)
+                    offHandAnchor = new GameObject("MFN VR Independent Off-Hand Weapon").transform;
+                offHandItem = UnityEngine.Object.Instantiate(prefabs[prefabIndex],
+                    Vector3.down * 1000f, Quaternion.identity);
+                offHandItem.name = "MFN VR Off-Hand " + offHandInventoryItem;
+                offHandItem.enabled = false;
+                PrepareOffHandAnimator();
+                ApplyCurrentNeighborhordeHands(offHandItem);
+                offHandItem.transform.SetParent(offHandAnchor, true);
+                var authoredRightRoot = FindNamedTransform(offHandItem, "PL_HAND_R");
+                offHandWrist = FindWristUnder(authoredRightRoot);
+                NormalizeHandScale(offHandItem.transform, offHandWrist);
+                ShrinkWrenchAssembly(offHandItem);
+
+                // The off-hand is the exact same complete authored right-hand/arm/weapon
+                // hierarchy used by the dominant slot. A physical left slot mirrors that
+                // common root exactly like left-handed mode, including reversed culling.
+                var authoredSupportRoot = FindNamedTransform(offHandItem, "PL_HAND_L");
+                if (authoredSupportRoot != null)
+                    authoredSupportRoot.localScale = Vector3.zero;
+                if (SupportHandIndex == 0)
+                    MirrorOffHandAssembly();
+                if (authoredSupportRoot != null)
+                    authoredSupportRoot.localScale = Vector3.zero;
+                offHandItemMeshRenderers = offHandItem.GetComponentsInChildren<Renderer>(true);
+                ResetOffHandPhysicalWrenchSample();
+                previousOffHandTriggerPressed = false;
+                previousHandReloadStickPressed[0] = false;
+                previousHandReloadStickPressed[1] = false;
+                nextOffHandFireTime = 0f;
+            }
+            catch (Exception exception)
+            {
+                Debug.LogWarning("MFNVR: could not create independent off-hand weapon: " +
+                    exception);
+                DestroyOffHandWeapon();
+            }
+        }
+
+        private static void PrepareOffHandAnimator()
+        {
+            if (offHandItem == null || offHandItem.myAnimator == null)
+                return;
+            // ItemInHand stays disabled so the clone cannot run a second copy of the
+            // game's weapon logic. Its Animator must remain live, however, and
+            // SetAnimatorTrigger otherwise ignores every request while canCallAnimation
+            // is false on a freshly cloned prefab.
+            offHandItem.canCallAnimation = true;
+            offHandItem.myAnimator.enabled = true;
+            offHandItem.myAnimator.cullingMode = AnimatorCullingMode.AlwaysAnimate;
+            if (offHandItem.myAnimator.speed <= 0f)
+                offHandItem.myAnimator.speed = 1f;
+        }
+
+        private static void MirrorOffHandAssembly()
+        {
+            if (offHandItem == null || offHandMirrored)
+                return;
+            originalOffHandScale = offHandItem.transform.localScale;
+            var mirrored = originalOffHandScale;
+            mirrored.x = -mirrored.x;
+            offHandItem.transform.localScale = mirrored;
+            offHandMirrored = true;
+            foreach (var renderer in offHandItem.GetComponentsInChildren<Renderer>(true))
+            {
+                if (renderer == null)
+                    continue;
+                var originals = renderer.sharedMaterials;
+                mirroredOffHandMaterialRestores.Add(
+                    new KeyValuePair<Renderer, Material[]>(renderer, originals));
+                renderer.sharedMaterials = CreateMirroredHandMaterials(originals);
+            }
+        }
+
+        private static void DestroyOffHandWeapon()
+        {
+            if (offHandMirrored && offHandItem != null)
+                offHandItem.transform.localScale = originalOffHandScale;
+            foreach (var entry in mirroredOffHandMaterialRestores)
+            {
+                if (entry.Key == null)
+                    continue;
+                var generated = entry.Key.sharedMaterials;
+                entry.Key.sharedMaterials = entry.Value;
+                foreach (var material in generated)
+                    if (material != null && Array.IndexOf(entry.Value, material) < 0)
+                        UnityEngine.Object.Destroy(material);
+            }
+            mirroredOffHandMaterialRestores.Clear();
+            offHandMirrored = false;
+            if (offHandItem != null)
+                UnityEngine.Object.Destroy(offHandItem.gameObject);
+            offHandItem = null;
+            offHandWrist = null;
+            offHandItemMeshRenderers = new Renderer[0];
+            offHandShotgunAutoReloadTime = 0f;
+            offHandReloading = false;
+            ResetOffHandPhysicalWrenchSample();
+            previousOffHandTriggerPressed = false;
+            previousHandReloadStickPressed[0] = false;
+            previousHandReloadStickPressed[1] = false;
+            if (offHandMuzzleSight != null)
+                offHandMuzzleSight.SetActive(false);
         }
 
         private static bool IsLeftHandBehindHead()
@@ -1730,7 +2320,12 @@ namespace MFNVRBridge
             itemTransform.SetParent(motionAnchor, true);
             NormalizeHandScale(itemTransform, rightWrist);
             ShrinkWrenchAssembly(motionItem);
-            PrepareFloatingHands(motionItem);
+            // In ordinary right-handed mode the viewmodel arms are trimmed away for the
+            // floating-hands presentation. Left-handed mode deliberately mirrors MFN's
+            // complete authored right-hand/arm/weapon assembly as one unit, so filtering
+            // arm triangles here would visibly sever the mirrored hand at its wrist.
+            if (!leftHandedMode)
+                PrepareFloatingHands(motionItem);
             motionItemRenderers = motionItem.GetComponentsInChildren<Renderer>(true);
             motionItemMeshRenderers = motionItem.GetComponentsInChildren<MeshRenderer>(true);
             CacheLeftHandRenderers();
@@ -1861,40 +2456,37 @@ namespace MFNVRBridge
             if (!leftHandedMode || motionItem == null || rightWrist == null)
                 return;
 
-            // Mirror only the authored right hand around its own wrist. The wrist position,
-            // weapon, muzzle and animator hierarchy remain untouched, so this changes the
-            // visible hand from right to left without destabilizing weapon tracking.
-            mirroredDominantWrist = rightWrist;
-            originalDominantWristScale = rightWrist.localScale;
-            var mirroredScale = originalDominantWristScale;
+            // Mirror the exact authored assembly at its common item root. This keeps the
+            // right hand, wrist, arm, weapon, muzzle, and all animated children at their
+            // original relative size and attachment points instead of trying to rebuild a
+            // separate hand mesh. The negative determinant reverses triangle winding, so
+            // give every renderer a matching front-cull material while the mirror is live.
+            mirroredDominantItemRoot = motionItem.transform;
+            originalDominantItemScale = mirroredDominantItemRoot.localScale;
+            var mirroredScale = originalDominantItemScale;
             mirroredScale.x = -mirroredScale.x;
-            rightWrist.localScale = mirroredScale;
-            dominantWristMirrored = true;
+            mirroredDominantItemRoot.localScale = mirroredScale;
+            dominantItemMirrored = true;
 
-            // Mirroring reverses the hand triangles' winding. Use private two-sided
-            // material instances on skinned renderers driven by this hand, then restore
-            // the originals when the item is changed or handedness is disabled.
-            foreach (var renderer in motionItem.GetComponentsInChildren<
-                         SkinnedMeshRenderer>(true))
+            foreach (var renderer in motionItem.GetComponentsInChildren<Renderer>(true))
             {
-                if (renderer == null || authoredRightRoot == null ||
-                    !RendererUsesBoneTree(renderer, authoredRightRoot))
+                if (renderer == null)
                     continue;
                 var originals = renderer.sharedMaterials;
                 mirroredDominantMaterialRestores.Add(
                     new KeyValuePair<Renderer, Material[]>(renderer, originals));
-                renderer.sharedMaterials = CreateTwoSidedHandMaterials(originals);
+                renderer.sharedMaterials = CreateMirroredHandMaterials(originals);
             }
-            Debug.Log("MFNVR: mirrored the stable authored right-hand hierarchy for " +
-                "left-handed weapon rendering.");
+            Debug.Log("MFNVR: mirrored the complete authored right-hand, arm, and " +
+                "weapon assembly for left-handed mode.");
         }
 
         private static void RestoreDominantHandMirror()
         {
-            if (dominantWristMirrored && mirroredDominantWrist != null)
-                mirroredDominantWrist.localScale = originalDominantWristScale;
-            mirroredDominantWrist = null;
-            dominantWristMirrored = false;
+            if (dominantItemMirrored && mirroredDominantItemRoot != null)
+                mirroredDominantItemRoot.localScale = originalDominantItemScale;
+            mirroredDominantItemRoot = null;
+            dominantItemMirrored = false;
 
             foreach (var entry in mirroredDominantMaterialRestores)
             {
@@ -2540,6 +3132,28 @@ namespace MFNVRBridge
             return result;
         }
 
+        private static Material[] CreateMirroredHandMaterials(Material[] sourceMaterials)
+        {
+            if (sourceMaterials == null)
+                return new Material[0];
+            var result = new Material[sourceMaterials.Length];
+            for (var index = 0; index < sourceMaterials.Length; index++)
+            {
+                var source = sourceMaterials[index];
+                if (source == null)
+                    continue;
+                var material = new Material(source);
+                material.name = source.name + " (MFN VR Mirrored Hand Exterior)";
+                // A negative bone scale reverses triangle winding. Cull the original
+                // front winding so only the reflected mesh's outward faces render.
+                material.SetInt("_Cull", (int)CullMode.Front);
+                material.SetInt("_CullMode", (int)CullMode.Front);
+                material.SetInt("_CullModeForward", (int)CullMode.Front);
+                result[index] = material;
+            }
+            return result;
+        }
+
         private static void RestoreFingerPose(
             List<KeyValuePair<Transform, Quaternion>> savedRotations)
         {
@@ -2602,8 +3216,7 @@ namespace MFNVRBridge
 
         private static bool ShouldShowAuthoredSupportHand()
         {
-            if (leftHandedMode || !twoHanded || !lockedSupportGripSteersWeapon ||
-                motionManager == null)
+            if (!twoHanded || !lockedSupportGripSteersWeapon || motionManager == null)
                 return false;
             var item = motionManager.GetCurrentItem();
             return item == InventoryItem.BoxingGloveShotgun ||
@@ -2654,6 +3267,7 @@ namespace MFNVRBridge
             {
                 var leftLocalPosition = inverseOrigin * (rawLeftGrip - motionOriginPosition);
                 var leftLocalRotation = inverseOrigin * rawLeftGripRotation;
+                leftGripLocalPosition = leftLocalPosition;
                 leftGripWorldPosition = motionRigPosition + motionRigRotation * leftLocalPosition;
                 leftGripWorldRotation = motionRigRotation * leftLocalRotation;
                 if (leftAimValid)
@@ -2667,9 +3281,10 @@ namespace MFNVRBridge
                 {
                     leftAimWorldPosition = leftGripWorldPosition;
                 }
-                leftAimWorldRotation = leftAimValid
-                    ? motionRigRotation * (inverseOrigin * rawLeftAimRotation)
-                    : leftGripWorldRotation;
+                leftAimLocalRotation = leftAimValid
+                    ? inverseOrigin * rawLeftAimRotation
+                    : leftLocalRotation;
+                leftAimWorldRotation = motionRigRotation * leftAimLocalRotation;
             }
         }
 
@@ -2844,9 +3459,11 @@ namespace MFNVRBridge
             if (currentItem == InventoryItem.BoxingGloveGun)
             {
                 // The pistol support socket belongs beside the firing hand on the pistol
-                // grip, never out on the barrel. The small leftward offset keeps the two
-                // baked hands from occupying exactly the same space.
-                position = rear - muzzle.right * 0.045f + muzzle.forward * 0.018f;
+                // grip, never out on the barrel. Mirror its lateral offset with handedness:
+                // a right support hand belongs on the right side of the mirrored pistol.
+                var supportSide = leftHandedMode ? 1f : -1f;
+                position = rear + muzzle.right * (0.045f * supportSide) +
+                    muzzle.forward * 0.018f;
                 grabRadius = 0.16f;
                 supportName = "pistol grip";
                 releaseDistance = 0.28f;
@@ -2876,17 +3493,19 @@ namespace MFNVRBridge
                 if (!TryFindConclusionLeftRod(rear, muzzle, out position,
                     out rodRendererName))
                 {
-                    position = Vector3.Lerp(rear, muzzle.position, 0.32f) -
-                        muzzle.right * 0.235f - muzzle.up * 0.105f;
+                    var supportSide = leftHandedMode ? 1f : -1f;
+                    position = Vector3.Lerp(rear, muzzle.position, 0.32f) +
+                        muzzle.right * (0.235f * supportSide) - muzzle.up * 0.105f;
                     rodRendererName = "basis fallback";
                 }
                 // Fine-tuned from the in-headset reference: center the palm on the wrapped
                 // section rather than above the handle at its inner mounting collar.
                 position -= muzzle.up * 0.040f;
-                position -= muzzle.right * 0.055f;
+                position += muzzle.right * (leftHandedMode ? 0.055f : -0.055f);
                 position -= muzzle.forward * 0.030f;
                 grabRadius = 0.20f;
-                supportName = "Conclusion left rod (" + rodRendererName + ")";
+                supportName = "Conclusion " + (leftHandedMode ? "right" : "left") +
+                    " rod (" + rodRendererName + ")";
                 steersWeapon = true;
                 releaseDistance = 0.42f;
                 return true;
@@ -2903,7 +3522,9 @@ namespace MFNVRBridge
             if (motionItem == null || muzzle == null)
                 return false;
 
-            var left = -muzzle.right.normalized;
+            // The complete weapon is reflected in left-handed mode. Search the same
+            // physical wrapped handle on the corresponding opposite side.
+            var left = (leftHandedMode ? muzzle.right : -muzzle.right).normalized;
             var up = muzzle.up.normalized;
             var forward = muzzle.forward.normalized;
             var weaponBounds = new Bounds();
@@ -3137,6 +3758,541 @@ namespace MFNVRBridge
             UpdateMuzzleSight();
         }
 
+        private static void UpdateOffHandTrackedPose()
+        {
+            if (!dualWielding)
+            {
+                if (offHandItem != null)
+                    DestroyOffHandWeapon();
+                HideOffHandMuzzleSight();
+                return;
+            }
+            if (offHandInventoryItem != InventoryItem.NONE && offHandItem == null)
+                RebuildOffHandWeapon(motionManager);
+            if (offHandItem == null || !leftPoseValid)
+            {
+                HideOffHandMuzzleSight();
+                return;
+            }
+
+            var itemTransform = offHandItem.transform;
+            if (offHandItem.firePosition != null)
+            {
+                var muzzleDelta = leftAimWorldRotation *
+                    Quaternion.Inverse(offHandItem.firePosition.rotation);
+                itemTransform.rotation = muzzleDelta * itemTransform.rotation;
+            }
+            else if (offHandWrist != null)
+            {
+                var wristRelativeRotation = Quaternion.Inverse(itemTransform.rotation) *
+                    offHandWrist.rotation;
+                itemTransform.rotation = leftGripWorldRotation *
+                    Quaternion.Inverse(wristRelativeRotation);
+            }
+            else
+            {
+                itemTransform.SetPositionAndRotation(leftGripWorldPosition,
+                    leftGripWorldRotation);
+            }
+            if (offHandWrist != null)
+                itemTransform.position += leftGripWorldPosition - offHandWrist.position;
+
+            // The ordinary support-hand visual is replaced by the full weapon/hand assembly
+            // only while this slot actually contains a weapon. Returning the hip cycle to
+            // NONE immediately restores the normal floating hand on the next main-hand solve.
+            if (leftHandVisualRoot != null)
+                leftHandVisualRoot.gameObject.SetActive(false);
+            if (leftHandRoot != null)
+                leftHandRoot.localScale = Vector3.zero;
+
+            if (offHandMuzzleFlashUntil > 0f &&
+                Time.realtimeSinceStartup >= offHandMuzzleFlashUntil)
+            {
+                if (offHandItem.muzzleFlash != null)
+                    offHandItem.muzzleFlash.enabled = false;
+                offHandMuzzleFlashUntil = 0f;
+            }
+            UpdateOffHandMuzzleSight();
+        }
+
+        private static void UpdateDualWieldReloadInput(Player player)
+        {
+            if (!dualWielding || player == null || settingsMenuOpen ||
+                IsPhysicalInventoryActive() || IsUiModeActive() || IsCutsceneActive() ||
+                !player.GetControlsEnabled())
+            {
+                previousHandReloadStickPressed[0] = false;
+                previousHandReloadStickPressed[1] = false;
+                return;
+            }
+
+            var manager = player.GetEquipManager();
+            for (var hand = 0; hand < 2; hand++)
+            {
+                float stickX, stickY, trigger, squeeze;
+                int primary, secondary, stickClick, menu;
+                var haveInput = MFN_GetControllerInput(hand, out stickX, out stickY,
+                    out trigger, out squeeze, out primary, out secondary,
+                    out stickClick, out menu) != 0;
+                var pressed = haveInput && stickClick != 0;
+                var started = pressed && !previousHandReloadStickPressed[hand];
+                previousHandReloadStickPressed[hand] = pressed;
+                if (!started)
+                    continue;
+
+                if (hand == DominantHandIndex)
+                {
+                    if (manager != null &&
+                        IsReloadableDualWieldGun(manager.GetCurrentItem()))
+                    {
+                        manager.SwapAmmo();
+                        Debug.Log("MFNVR: " + (hand == 0 ? "L3" : "R3") +
+                                  " reloaded the primary-hand gun.");
+                    }
+                    continue;
+                }
+
+                // The Novelist has no manual magazine swap. Like vanilla, it reloads
+                // only when its fire trigger is pulled while its single shell is empty.
+                if (offHandItem == null ||
+                    offHandInventoryItem != InventoryItem.BoxingGloveGun ||
+                    SaveData.GetPermanentData("InfiniteAmmo") != 0 || offHandReloading)
+                    continue;
+
+                ResetOffHandAmmoForNewManager(manager);
+                if (TryStartOffHandReload(manager))
+                {
+                    // TryStartOffHandReload starts the cloned weapon's genuine pistol or
+                    // shotgun reload animation. Completion later installs the new loaded
+                    // count and plays the matching reload sound.
+                    Debug.Log("MFNVR: " + (hand == 0 ? "L3" : "R3") +
+                              " started the off-hand gun reload animation.");
+                }
+            }
+        }
+
+        private static void UpdateOffHandWeaponInput(Player player)
+        {
+            if (!dualWielding || player == null || offHandItem == null ||
+                settingsMenuOpen || IsPhysicalInventoryActive() || IsUiModeActive() ||
+                IsCutsceneActive() || !player.GetControlsEnabled())
+            {
+                previousOffHandTriggerPressed = false;
+                return;
+            }
+
+            float stickX, stickY, trigger, squeeze;
+            int primary, secondary, stickClick, menu;
+            var haveInput = MFN_GetControllerInput(SupportHandIndex, out stickX, out stickY,
+                out trigger, out squeeze, out primary, out secondary,
+                out stickClick, out menu) != 0;
+            var pressed = haveInput && trigger >= 0.72f;
+            var started = pressed && !previousOffHandTriggerPressed;
+            previousOffHandTriggerPressed = pressed;
+
+            if (offHandReloading)
+                return;
+
+            var automatic = offHandInventoryItem == InventoryItem.BoxingGloveGun ||
+                            offHandInventoryItem == InventoryItem.FinalGun;
+            if ((!started && !(pressed && automatic)) ||
+                Time.realtimeSinceStartup < nextOffHandFireTime)
+                return;
+
+            switch (offHandInventoryItem)
+            {
+                case InventoryItem.BoxingGloveGun:
+                    if (FireOffHandRolodexer(player))
+                        nextOffHandFireTime = Time.realtimeSinceStartup + 0.53f;
+                    break;
+                case InventoryItem.BoxingGloveShotgun:
+                    if (FireOffHandShotgun(player))
+                        nextOffHandFireTime = Time.realtimeSinceStartup + 1.3f;
+                    break;
+                case InventoryItem.FinalGun:
+                    if (FireOffHandConclusion(player))
+                        nextOffHandFireTime = Time.realtimeSinceStartup + 0.1f;
+                    break;
+            }
+        }
+
+        private static bool FireOffHandRolodexer(Player player)
+        {
+            var manager = player.GetEquipManager();
+            if (!EnsureOffHandAmmo(manager, InventoryItem.LetterAmmo))
+                return false;
+            var infinite = SaveData.GetPermanentData("InfiniteAmmo") > 0;
+            var firePosition = GetOffHandFirePosition();
+            var direction = GetOffHandFireDirection();
+            var target = GetOffHandTarget(firePosition, direction);
+            var ammoBeforeShot = offHandRolodexerLoaded;
+            if (!infinite)
+                offHandRolodexerLoaded = Mathf.Max(0, offHandRolodexerLoaded - 1);
+            FireOffHandProjectile(player, direction, target,
+                offHandItem.projectileDamage, offHandItem.velocityMultiplier,
+                offHandItem.playOnHitEnemy, false, true, Mathf.Max(1, ammoBeforeShot));
+            PlayOffHandFireEffects(player, "Fire");
+            manager.SetAmmoText();
+            return true;
+        }
+
+        private static bool FireOffHandShotgun(Player player)
+        {
+            var manager = player.GetEquipManager();
+            if (!EnsureOffHandAmmo(manager, InventoryItem.LetterShotgunAmmo))
+                return false;
+            var infinite = SaveData.GetPermanentData("InfiniteAmmo") > 0;
+            if (!infinite)
+                offHandShotgunLoaded = Mathf.Max(0, offHandShotgunLoaded - 1);
+            var origin = GetOffHandFirePosition();
+            var forward = GetOffHandFireDirection();
+            var target = GetOffHandTarget(origin, forward);
+            for (var pellet = 0; pellet < 10; pellet++)
+            {
+                var spread = Quaternion.AngleAxis(UnityEngine.Random.Range(-8f, 8f),
+                    leftAimWorldRotation * Vector3.up) *
+                    Quaternion.AngleAxis(UnityEngine.Random.Range(-8f, 8f),
+                        leftAimWorldRotation * Vector3.right) * forward;
+                FireOffHandProjectile(player, spread.normalized, target,
+                    offHandItem.projectileDamage, offHandItem.velocityMultiplier * 2f,
+                    offHandItem.playOnHitEnemy, pellet > 1, false, -1);
+            }
+            PlayOffHandFireEffects(player, "ShotgunInHandFire");
+            if (!infinite && offHandShotgunLoaded <= 0 && offHandItem != null)
+            {
+                offHandItem.SetAmmoStateGone();
+                // Let the authored firing motion finish, then begin the one-shell reload
+                // automatically. No second trigger pull or reload-button press is needed.
+                offHandShotgunAutoReloadTime = Time.realtimeSinceStartup + 0.48f;
+            }
+            manager.SetAmmoText();
+            return true;
+        }
+
+        private static bool FireOffHandConclusion(Player player)
+        {
+            var infinite = SaveData.GetPermanentData("InfiniteAmmo") > 0;
+            var mercenaryInfinite = player.GetIsMercenaries() &&
+                                    MercenariesController.playerID == 1;
+            if (!infinite && !mercenaryInfinite &&
+                SaveData.GetIntData("CurrentFinalAmmo") <= 0)
+                return false;
+            if (!infinite && !mercenaryInfinite)
+                SaveData.SetSaveData("CurrentFinalAmmo",
+                    SaveData.GetIntData("CurrentFinalAmmo") - 1);
+            var origin = GetOffHandFirePosition();
+            var forward = GetOffHandFireDirection();
+            var spread = Quaternion.AngleAxis(UnityEngine.Random.Range(-5f, 5f),
+                leftAimWorldRotation * Vector3.up) *
+                Quaternion.AngleAxis(UnityEngine.Random.Range(-5f, 5f),
+                    leftAimWorldRotation * Vector3.right) * forward;
+            var target = GetOffHandTarget(origin, spread.normalized);
+            FireOffHandProjectile(player, spread.normalized, target,
+                offHandItem.projectileDamage, offHandItem.velocityMultiplier * 2f,
+                offHandItem.playOnHitEnemy, false, false, -1);
+            PlayOffHandFireEffects(player, "FinalGunFire");
+            player.GetEquipManager().SetAmmoText();
+            return true;
+        }
+
+        private static bool EnsureOffHandAmmo(EquippedManager manager,
+            InventoryItem ammoItem)
+        {
+            if (SaveData.GetPermanentData("InfiniteAmmo") > 0)
+                return true;
+            if (manager == null)
+                return false;
+            ResetOffHandAmmoForNewManager(manager);
+            if (GetOffHandLoadedAmount(ammoItem) > 0)
+                return true;
+
+            var initialized = ammoItem == InventoryItem.LetterAmmo
+                ? offHandRolodexerInitialized
+                : offHandShotgunInitialized;
+            if (initialized)
+                return false;
+
+            if (ammoItem == InventoryItem.LetterAmmo)
+                offHandRolodexerInitialized = true;
+            else
+                offHandShotgunInitialized = true;
+
+            int initialAmount;
+            if (!TryTakeIndependentOffHandAmmo(manager, ammoItem, out initialAmount))
+                return false;
+            SetOffHandLoadedAmount(ammoItem, initialAmount);
+            return initialAmount > 0;
+        }
+
+        private static int GetOffHandLoadedAmount(InventoryItem ammoItem)
+        {
+            return ammoItem == InventoryItem.LetterAmmo
+                ? offHandRolodexerLoaded
+                : ammoItem == InventoryItem.LetterShotgunAmmo
+                    ? offHandShotgunLoaded
+                    : 0;
+        }
+
+        private static void SetOffHandLoadedAmount(InventoryItem ammoItem, int amount)
+        {
+            if (ammoItem == InventoryItem.LetterAmmo)
+                offHandRolodexerLoaded = Mathf.Max(0, amount);
+            else if (ammoItem == InventoryItem.LetterShotgunAmmo)
+                offHandShotgunLoaded = Mathf.Max(0, amount);
+        }
+
+        private static bool TryTakeIndependentOffHandAmmo(EquippedManager manager,
+            InventoryItem ammoItem, out int amount)
+        {
+            amount = 0;
+            if (manager == null)
+                return false;
+
+            var dominantItem = manager.GetCurrentItem();
+            InventoryNode dominant = null;
+            if (ammoItem == InventoryItem.LetterAmmo &&
+                dominantItem == InventoryItem.BoxingGloveGun)
+                dominant = manager.GetMyAmmoNode();
+            else if (ammoItem == InventoryItem.LetterShotgunAmmo &&
+                     dominantItem == InventoryItem.BoxingGloveShotgun)
+                dominant = manager.GetMyShotgunAmmoNode();
+
+            InventoryNode source = null;
+            foreach (var candidate in InventoryManager.GetAllInventoryNodes(ammoItem, 0))
+            {
+                if (candidate == null || candidate.amount <= 0 ||
+                    (dominant != null && candidate.myID == dominant.myID))
+                    continue;
+                if (source == null || candidate.amount > source.amount)
+                    source = candidate;
+            }
+
+            if (source != null)
+            {
+                amount = ammoItem == InventoryItem.LetterAmmo
+                    ? Mathf.Min(26, source.amount)
+                    : 1;
+                InventoryManager.SubtractFromInventory(source, amount, 0);
+                return amount > 0;
+            }
+
+            // With only one partially-filled stack, divide it between the two hands
+            // instead of assigning the same InventoryNode to both guns.
+            if (dominant != null && dominant.amount > 1)
+            {
+                amount = ammoItem == InventoryItem.LetterAmmo
+                    ? Mathf.Max(1, dominant.amount / 2)
+                    : 1;
+                InventoryManager.SubtractFromInventory(dominant, amount, 0);
+                manager.SetAmmoText();
+                return amount > 0;
+            }
+            return false;
+        }
+
+        private static void UpdateOffHandAmmoHud(Player player)
+        {
+            var show = dualWielding && player != null && offHandItem != null &&
+                       (offHandInventoryItem == InventoryItem.BoxingGloveGun ||
+                        offHandInventoryItem == InventoryItem.BoxingGloveShotgun ||
+                        offHandInventoryItem == InventoryItem.FinalGun) &&
+                       !settingsMenuOpen && !IsUiModeActive() && !IsCutsceneActive();
+            if (!show)
+            {
+                SetOffHandAmmoHudVisible(false);
+                return;
+            }
+            EnsureOffHandAmmoHud(player);
+            if (offHandAmmoHud == null)
+                return;
+
+            if (offHandAmmoHudStyle != offHandInventoryItem)
+            {
+                if (offHandInventoryItem == InventoryItem.BoxingGloveGun)
+                    offHandAmmoHud.SetToRolodexer();
+                else if (offHandInventoryItem == InventoryItem.BoxingGloveShotgun)
+                    offHandAmmoHud.SetToNovelist();
+                else
+                    offHandAmmoHud.SetToFinal();
+                offHandAmmoHudStyle = offHandInventoryItem;
+                offHandAmmoHud.Snap();
+            }
+
+            if (offHandInventoryItem == InventoryItem.FinalGun)
+                offHandAmmoHud.SetText(Mathf.Max(0,
+                        SaveData.GetIntData("CurrentFinalAmmo")),
+                    Mathf.Max(0, SaveData.GetIntData("MaxFinalAmmo")));
+            else
+            {
+                var ammoItem = offHandInventoryItem == InventoryItem.BoxingGloveGun
+                    ? InventoryItem.LetterAmmo
+                    : InventoryItem.LetterShotgunAmmo;
+                var manager = player.GetEquipManager();
+                EnsureOffHandAmmo(manager, ammoItem);
+                var loaded = GetOffHandLoadedAmount(ammoItem);
+                var total = GetIndependentOffHandReserve(manager, ammoItem);
+                if (offHandReloading)
+                    loaded = 0;
+                offHandAmmoHud.SetText(loaded, total);
+            }
+            SetOffHandAmmoHudVisible(true);
+        }
+
+        private static int GetIndependentOffHandReserve(EquippedManager manager,
+            InventoryItem ammoItem)
+        {
+            var total = InventoryManager.GetItemAmount(ammoItem, 0, 0,
+                ammoItem == InventoryItem.LetterShotgunAmmo).total;
+            if (manager == null)
+                return Mathf.Max(0, total);
+            InventoryNode dominant = null;
+            if (ammoItem == InventoryItem.LetterAmmo &&
+                manager.GetCurrentItem() == InventoryItem.BoxingGloveGun)
+                dominant = manager.GetMyAmmoNode();
+            else if (ammoItem == InventoryItem.LetterShotgunAmmo &&
+                     manager.GetCurrentItem() == InventoryItem.BoxingGloveShotgun)
+                dominant = manager.GetMyShotgunAmmoNode();
+            return Mathf.Max(0, total - (dominant != null ? dominant.amount : 0));
+        }
+
+        private static void EnsureOffHandAmmoHud(Player player)
+        {
+            var manager = player != null ? player.GetEquipManager() : null;
+            var source = manager != null ? manager.GetAmmoReadout() : null;
+            if (source == null)
+                return;
+            if (offHandAmmoHud != null && offHandAmmoHudSource == source)
+            {
+                MirrorOffHandAmmoHudTransform(source);
+                return;
+            }
+            try
+            {
+                if (offHandAmmoHud != null)
+                    UnityEngine.Object.Destroy(offHandAmmoHud.gameObject);
+                offHandAmmoHud = UnityEngine.Object.Instantiate(source,
+                    source.transform.parent);
+                offHandAmmoHud.gameObject.name = "MFN VR Off-Hand Ammo Readout";
+                offHandAmmoHudSource = source;
+                offHandAmmoHudStyle = InventoryItem.NONE;
+                offHandAmmoHudVisible = false;
+                MirrorOffHandAmmoHudTransform(source);
+                offHandAmmoHud.SetInvisible();
+            }
+            catch (Exception exception)
+            {
+                Debug.LogWarning("MFNVR: could not create off-hand ammo counter: " +
+                    exception.Message);
+                if (offHandAmmoHud != null)
+                    UnityEngine.Object.Destroy(offHandAmmoHud.gameObject);
+                offHandAmmoHud = null;
+                offHandAmmoHudSource = null;
+            }
+        }
+
+        private static void MirrorOffHandAmmoHudTransform(AmmoReadoutManager source)
+        {
+            if (offHandAmmoHud == null || source == null)
+                return;
+            var localPosition = source.transform.localPosition;
+            localPosition.x = -localPosition.x;
+            offHandAmmoHud.transform.localPosition = localPosition;
+            offHandAmmoHud.transform.localRotation = source.transform.localRotation;
+            offHandAmmoHud.transform.localScale = source.transform.localScale;
+        }
+
+        private static void SetOffHandAmmoHudVisible(bool visible)
+        {
+            if (offHandAmmoHud == null || offHandAmmoHudVisible == visible)
+                return;
+            if (visible)
+                offHandAmmoHud.SetVisible();
+            else
+                offHandAmmoHud.SetInvisible();
+            offHandAmmoHudVisible = visible;
+        }
+
+        private static Vector3 GetOffHandFirePosition()
+        {
+            return offHandItem != null && offHandItem.firePosition != null
+                ? offHandItem.firePosition.position
+                : leftAimWorldPosition;
+        }
+
+        private static Vector3 GetOffHandFireDirection()
+        {
+            var rotation = offHandItem != null && offHandItem.firePosition != null
+                ? offHandItem.firePosition.rotation
+                : leftAimWorldRotation;
+            var direction = Quaternion.AngleAxis(GunAimYawCorrectionDegrees,
+                rotation * Vector3.up) * (rotation * Vector3.forward);
+            return direction.normalized;
+        }
+
+        private static Vector3 GetOffHandTarget(Vector3 origin, Vector3 direction)
+        {
+            RaycastHit hit;
+            return Physics.Raycast(origin + direction * 0.035f, direction, out hit, 1000f,
+                GetGunRayMask(), QueryTriggerInteraction.Ignore)
+                ? hit.point
+                : origin + direction * 1000f;
+        }
+
+        private static void FireOffHandProjectile(Player player, Vector3 direction,
+            Vector3 target, float damage, float velocity, AudioClip hitAudio, bool quiet,
+            bool rolodexer, int letter)
+        {
+            var projectile = PoolingParent.me.GetObject<Projectile>();
+            projectile.transform.position = GetOffHandFirePosition();
+            offHandProjectileOverride = true;
+            offHandProjectileDirection = direction;
+            offHandProjectileTarget = target;
+            try
+            {
+                projectile.FireProjectile(direction, null, damage, player, velocity,
+                    hitAudio, false, target, letter, quiet, false, rolodexer);
+            }
+            finally
+            {
+                offHandProjectileOverride = false;
+            }
+        }
+
+        private static void PlayOffHandFireEffects(Player player, string animation)
+        {
+            if (offHandItem == null)
+                return;
+            if (offHandItem.fireSound != null)
+            {
+                var audio = PoolingParent.me.GetObject<RandomizedAudios>();
+                audio.transform.position = player.transform.position;
+                audio.GetMyPlayer().SetFirstClip(offHandItem.fireSound);
+                audio.GetMyPlayer().Play();
+            }
+            if (offHandItem.muzzleFlash != null)
+            {
+                offHandItem.muzzleFlash.enabled = true;
+                offHandMuzzleFlashUntil = Time.realtimeSinceStartup + 0.1f;
+            }
+            if (offHandItem.smoke != null)
+                offHandItem.smoke.Play();
+            if (offHandItem.myAnimator != null)
+            {
+                if (animation == "Fire")
+                    offHandItem.SetAnimatorTrigger(animation);
+                else
+                    offHandItem.PlayAnimation(animation);
+            }
+            try
+            {
+                MFN_ApplyControllerHaptic(SupportHandIndex,
+                    offHandInventoryItem == InventoryItem.BoxingGloveShotgun ? 0.85f : 0.55f,
+                    offHandInventoryItem == InventoryItem.BoxingGloveShotgun ? 0.12f : 0.055f,
+                    0f);
+            }
+            catch (EntryPointNotFoundException) { }
+        }
+
         private static void UpdateGunRay()
         {
             var nextOrigin = rightAimWorldPosition;
@@ -3226,6 +4382,24 @@ namespace MFNVRBridge
             wrenchGripPeakSpeed = 0f;
         }
 
+        private static void ResetOffHandPhysicalWrenchSample()
+        {
+            offHandWrenchSampleValid = false;
+            previousOffHandWrenchSampleTime = 0f;
+            lastOffHandWrenchPhysicsFrame = -1;
+            ResetOffHandPhysicalWrenchSwing();
+        }
+
+        private static void ResetOffHandPhysicalWrenchSwing()
+        {
+            offHandWrenchSwingActive = false;
+            offHandWrenchSwingStartTime = 0f;
+            offHandWrenchSwingDistance = 0f;
+            offHandWrenchGripDistance = 0f;
+            offHandWrenchSwingPeakSpeed = 0f;
+            offHandWrenchGripPeakSpeed = 0f;
+        }
+
         private static void UpdatePhysicalWrenchDamage()
         {
             // TickNativeHands is the one gameplay update for this system. The tracked item is
@@ -3251,6 +4425,7 @@ namespace MFNVRBridge
                 // collision reach along that axis. Store it in controller aim space so it keeps
                 // following the real Touch pose without inheriting player locomotion.
                 var reachDirectionWorld = FindWrenchReachDirectionWorld(
+                    motionItem, motionItemMeshRenderers, rightGripWorldPosition,
                     controllerAimWorldRotation);
                 wrenchTipOffsetInAimSpace = Quaternion.Inverse(controllerAimWorldRotation) *
                     reachDirectionWorld * PhysicalWrenchReach;
@@ -3370,7 +4545,7 @@ namespace MFNVRBridge
                 if (Vector3.Distance(point, rightGripWorldPosition) > maximumReach)
                     continue;
                 if (DamageFromPhysicalWrench(hit.collider, point, impactSpeed,
-                    wrenchSwingDistance))
+                    wrenchSwingDistance, motionItem, DominantHandIndex))
                 {
                     lastWrenchDamageTime = now;
                     ResetPhysicalWrenchSwing();
@@ -3395,7 +4570,7 @@ namespace MFNVRBridge
                 if (Vector3.Distance(point, rightGripWorldPosition) > maximumReach)
                     continue;
                 if (DamageFromPhysicalWrench(collider, point, impactSpeed,
-                    wrenchSwingDistance))
+                    wrenchSwingDistance, motionItem, DominantHandIndex))
                 {
                     lastWrenchDamageTime = now;
                     ResetPhysicalWrenchSwing();
@@ -3404,27 +4579,187 @@ namespace MFNVRBridge
             }
         }
 
-        private static Vector3 FindWrenchReachDirectionWorld(
+        private static void UpdateOffHandPhysicalWrenchDamage()
+        {
+            // Dual wielding owns a completely independent physical wrench. Its samples,
+            // cooldown and swept head volume must never borrow the dominant-hand state.
+            if (lastOffHandWrenchPhysicsFrame == Time.frameCount)
+                return;
+            lastOffHandWrenchPhysicsFrame = Time.frameCount;
+
+            if (settingsMenuOpen || !dualWielding || !leftPoseValid ||
+                offHandItem == null || offHandInventoryItem != InventoryItem.Wrench)
+            {
+                offHandWrenchSampleValid = false;
+                ResetOffHandPhysicalWrenchSwing();
+                return;
+            }
+
+            var now = Time.realtimeSinceStartup;
+            var controllerAimWorldRotation = leftAimWorldRotation;
+            if (!offHandWrenchSampleValid)
+            {
+                var reachDirectionWorld = FindWrenchReachDirectionWorld(offHandItem,
+                    offHandItemMeshRenderers, leftGripWorldPosition,
+                    controllerAimWorldRotation);
+                offHandWrenchTipOffsetInAimSpace =
+                    Quaternion.Inverse(controllerAimWorldRotation) * reachDirectionWorld *
+                    PhysicalWrenchReach;
+                previousOffHandWrenchPhysicalTipLocal = leftGripLocalPosition +
+                    leftAimLocalRotation * offHandWrenchTipOffsetInAimSpace;
+                previousOffHandWrenchGripLocal = leftGripLocalPosition;
+                previousOffHandWrenchSampleTime = now;
+                offHandWrenchSampleValid = true;
+                ResetOffHandPhysicalWrenchSwing();
+                Debug.Log("MFNVR: independent off-hand physical wrench armed with a 0.36m " +
+                          "head-only reach.");
+                return;
+            }
+
+            var elapsed = now - previousOffHandWrenchSampleTime;
+            var physicalTipLocal = leftGripLocalPosition +
+                leftAimLocalRotation * offHandWrenchTipOffsetInAimSpace;
+            var previousTipLocal = previousOffHandWrenchPhysicalTipLocal;
+            var previousGripLocal = previousOffHandWrenchGripLocal;
+            var physicalDeltaLocal = physicalTipLocal - previousTipLocal;
+            var gripDeltaLocal = leftGripLocalPosition - previousGripLocal;
+            previousOffHandWrenchPhysicalTipLocal = physicalTipLocal;
+            previousOffHandWrenchGripLocal = leftGripLocalPosition;
+            previousOffHandWrenchSampleTime = now;
+
+            if (elapsed < 0.002f || elapsed > 0.12f ||
+                physicalDeltaLocal.magnitude > 0.24f || gripDeltaLocal.magnitude > 0.20f)
+            {
+                ResetOffHandPhysicalWrenchSwing();
+                return;
+            }
+
+            var segmentDistance = physicalDeltaLocal.magnitude;
+            var speed = segmentDistance / elapsed;
+            var gripSegmentDistance = gripDeltaLocal.magnitude;
+            var gripSpeed = gripSegmentDistance / elapsed;
+            const float swingMotionFloor = 1.25f;
+            if (speed < swingMotionFloor || segmentDistance < 0.006f)
+            {
+                ResetOffHandPhysicalWrenchSwing();
+                return;
+            }
+
+            if (!offHandWrenchSwingActive || now - offHandWrenchSwingStartTime > 0.55f)
+            {
+                offHandWrenchSwingActive = true;
+                offHandWrenchSwingStartTipLocal = previousTipLocal;
+                offHandWrenchSwingStartGripLocal = previousGripLocal;
+                offHandWrenchSwingStartTime = now - elapsed;
+                offHandWrenchSwingDistance = 0f;
+                offHandWrenchGripDistance = 0f;
+                offHandWrenchSwingPeakSpeed = 0f;
+                offHandWrenchGripPeakSpeed = 0f;
+            }
+
+            offHandWrenchSwingDistance += segmentDistance;
+            offHandWrenchGripDistance += gripSegmentDistance;
+            offHandWrenchSwingPeakSpeed = Mathf.Max(offHandWrenchSwingPeakSpeed, speed);
+            offHandWrenchGripPeakSpeed = Mathf.Max(offHandWrenchGripPeakSpeed, gripSpeed);
+            var netSwingDistance = Vector3.Distance(physicalTipLocal,
+                offHandWrenchSwingStartTipLocal);
+            var netGripDistance = Vector3.Distance(leftGripLocalPosition,
+                offHandWrenchSwingStartGripLocal);
+            var swingDuration = Mathf.Max(now - offHandWrenchSwingStartTime, 0.001f);
+            var averageSwingSpeed = offHandWrenchSwingDistance / swingDuration;
+
+            const float minimumSwingDistance = 0.20f;
+            const float minimumNetSwingDistance = 0.16f;
+            const float minimumGripDistance = 0.10f;
+            const float minimumNetGripDistance = 0.08f;
+            const float minimumGripPeakSpeed = 1.20f;
+            const float minimumImpactSpeed = 3.00f;
+            if (offHandWrenchSwingDistance < minimumSwingDistance ||
+                netSwingDistance < minimumNetSwingDistance ||
+                offHandWrenchGripDistance < minimumGripDistance ||
+                netGripDistance < minimumNetGripDistance ||
+                offHandWrenchGripPeakSpeed < minimumGripPeakSpeed ||
+                offHandWrenchSwingPeakSpeed < minimumImpactSpeed ||
+                speed < minimumImpactSpeed || averageSwingSpeed < 2.50f ||
+                now - lastOffHandWrenchDamageTime < 0.30f)
+                return;
+
+            var physicalDeltaWorld = motionRigRotation * physicalDeltaLocal;
+            var sweepDistance = physicalDeltaWorld.magnitude;
+            if (sweepDistance < 0.012f || sweepDistance > 0.28f)
+                return;
+            var reachDirectionWorldNow = (controllerAimWorldRotation *
+                offHandWrenchTipOffsetInAimSpace).normalized;
+            var headWorldPosition = leftGripWorldPosition +
+                reachDirectionWorldNow * PhysicalWrenchReach;
+            var sweepStart = headWorldPosition - physicalDeltaWorld;
+            var hitCount = Physics.SphereCastNonAlloc(sweepStart,
+                PhysicalWrenchHeadRadius, physicalDeltaWorld / sweepDistance,
+                offHandWrenchSweepHits, sweepDistance, ~0,
+                QueryTriggerInteraction.Collide);
+            const float maximumReach = PhysicalWrenchReach + PhysicalWrenchHeadRadius;
+            var impactSpeed = Mathf.Min(offHandWrenchSwingPeakSpeed,
+                Mathf.Min(speed, averageSwingSpeed * 1.20f));
+            for (var hitIndex = 0; hitIndex < hitCount; hitIndex++)
+            {
+                var hit = offHandWrenchSweepHits[hitIndex];
+                var point = hit.point == Vector3.zero && hit.collider != null
+                    ? hit.collider.ClosestPoint(headWorldPosition)
+                    : hit.point;
+                if (Vector3.Distance(point, leftGripWorldPosition) > maximumReach)
+                    continue;
+                if (!DamageFromPhysicalWrench(hit.collider, point, impactSpeed,
+                        offHandWrenchSwingDistance, offHandItem, SupportHandIndex))
+                    continue;
+                lastOffHandWrenchDamageTime = now;
+                ResetOffHandPhysicalWrenchSwing();
+                break;
+            }
+            if (now - lastOffHandWrenchDamageTime < 0.30f)
+                return;
+
+            var colliderCount = Physics.OverlapSphereNonAlloc(headWorldPosition,
+                PhysicalWrenchHeadRadius, offHandWrenchOverlapColliders, ~0,
+                QueryTriggerInteraction.Collide);
+            for (var colliderIndex = 0; colliderIndex < colliderCount; colliderIndex++)
+            {
+                var collider = offHandWrenchOverlapColliders[colliderIndex];
+                if (collider == null)
+                    continue;
+                var point = collider.ClosestPoint(headWorldPosition);
+                if (Vector3.Distance(point, leftGripWorldPosition) > maximumReach)
+                    continue;
+                if (!DamageFromPhysicalWrench(collider, point, impactSpeed,
+                        offHandWrenchSwingDistance, offHandItem, SupportHandIndex))
+                    continue;
+                lastOffHandWrenchDamageTime = now;
+                ResetOffHandPhysicalWrenchSwing();
+                break;
+            }
+        }
+
+        private static Vector3 FindWrenchReachDirectionWorld(ItemInHand sourceItem,
+            Renderer[] sourceRenderers, Vector3 gripWorldPosition,
             Quaternion controllerAimWorldRotation)
         {
             var bestVector = Vector3.zero;
             var bestDistanceSquared = 0f;
-            if (motionItem != null)
+            if (sourceItem != null)
             {
-                foreach (var renderer in motionItemMeshRenderers)
+                foreach (var renderer in sourceRenderers ?? new Renderer[0])
                 {
                     if (renderer == null || !renderer.enabled || IsUnderHand(renderer.transform))
                         continue;
-                    var candidate = renderer.bounds.center - rightGripWorldPosition;
+                    var candidate = renderer.bounds.center - gripWorldPosition;
                     if (candidate.sqrMagnitude > bestDistanceSquared)
                     {
                         bestVector = candidate;
                         bestDistanceSquared = candidate.sqrMagnitude;
                     }
                 }
-                if (bestDistanceSquared < 0.0036f && motionItem.firePosition != null)
+                if (bestDistanceSquared < 0.0036f && sourceItem.firePosition != null)
                 {
-                    var candidate = motionItem.firePosition.position - rightGripWorldPosition;
+                    var candidate = sourceItem.firePosition.position - gripWorldPosition;
                     if (candidate.sqrMagnitude > bestDistanceSquared)
                     {
                         bestVector = candidate;
@@ -3438,9 +4773,9 @@ namespace MFNVRBridge
         }
 
         private static bool DamageFromPhysicalWrench(Collider collider, Vector3 hitPoint,
-            float speed, float swingDistance)
+            float speed, float swingDistance, ItemInHand sourceItem, int hapticHand)
         {
-            if (collider == null || motionItem == null || Player.current == null)
+            if (collider == null || sourceItem == null || Player.current == null)
                 return false;
             var enemy = collider.GetComponentInParent<EnemyParent>();
             var sender = enemy == null
@@ -3455,7 +4790,7 @@ namespace MFNVRBridge
                 Mathf.InverseLerp(3.00f, 10.0f, speed));
             var distanceMultiplier = Mathf.Lerp(0.70f, 1.20f,
                 Mathf.InverseLerp(0.18f, 0.55f, swingDistance));
-            var damage = Mathf.Max(0.25f, motionItem.meleeDamage * speedMultiplier *
+            var damage = Mathf.Max(0.25f, sourceItem.meleeDamage * speedMultiplier *
                 distanceMultiplier);
             var difficulty = SaveData.GetIntData("Difficulty");
             if (difficulty == 0)
@@ -3481,7 +4816,7 @@ namespace MFNVRBridge
             }
             try
             {
-                MFN_ApplyControllerHaptic(DominantHandIndex,
+                MFN_ApplyControllerHaptic(hapticHand,
                     Mathf.Clamp01(speed / 10.0f), 0.07f, 0f);
             }
             catch (EntryPointNotFoundException)
@@ -3529,9 +4864,68 @@ namespace MFNVRBridge
             renderer.receiveShadows = false;
         }
 
+        private static bool ShouldShowOffHandVrAimSight()
+        {
+            return dualWielding && offHandItem != null &&
+                   (offHandInventoryItem == InventoryItem.BoxingGloveGun ||
+                    offHandInventoryItem == InventoryItem.BoxingGloveShotgun ||
+                    offHandInventoryItem == InventoryItem.FinalGun ||
+                    offHandInventoryItem == InventoryItem.LetterGrenade);
+        }
+
+        private static void UpdateOffHandMuzzleSight()
+        {
+            if (!aimingDotEnabled || IsPhysicalInventoryActive() || !leftPoseValid ||
+                !ShouldShowOffHandVrAimSight())
+            {
+                HideOffHandMuzzleSight();
+                return;
+            }
+
+            EnsureOffHandMuzzleSight();
+            if (!offHandMuzzleSight.activeSelf)
+                offHandMuzzleSight.SetActive(true);
+            var origin = GetOffHandFirePosition();
+            var direction = GetOffHandFireDirection();
+            offHandMuzzleSight.transform.position = origin + direction * aimingDotDistance;
+            offHandMuzzleSight.transform.localScale = Vector3.one * aimingDotSize;
+        }
+
+        private static void HideOffHandMuzzleSight()
+        {
+            if (offHandMuzzleSight != null && offHandMuzzleSight.activeSelf)
+                offHandMuzzleSight.SetActive(false);
+        }
+
+        private static void EnsureOffHandMuzzleSight()
+        {
+            if (offHandMuzzleSight != null)
+                return;
+            offHandMuzzleSight = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+            offHandMuzzleSight.name = "MFN VR Off-Hand World-Space Muzzle Sight";
+            var collider = offHandMuzzleSight.GetComponent<Collider>();
+            if (collider != null)
+                UnityEngine.Object.Destroy(collider);
+            var renderer = offHandMuzzleSight.GetComponent<MeshRenderer>();
+            var shader = Shader.Find("Unlit/Color");
+            if (shader == null)
+                shader = Shader.Find("Sprites/Default");
+            offHandMuzzleSightMaterial = new Material(shader);
+            offHandMuzzleSightMaterial.color = new Color(1f, 0.82f, 0.02f, 1f);
+            renderer.material = offHandMuzzleSightMaterial;
+            renderer.shadowCastingMode = ShadowCastingMode.Off;
+            renderer.receiveShadows = false;
+        }
+
         internal static void OverridePlayerProjectile(ref Vector3 direction,
             Player fromPlayer, ref Vector3 collisionPoint)
         {
+            if (offHandProjectileOverride && fromPlayer == Player.current)
+            {
+                direction = offHandProjectileDirection;
+                collisionPoint = offHandProjectileTarget;
+                return;
+            }
             if (!motionPoseValid || motionItem == null || fromPlayer == null ||
                 fromPlayer != Player.current)
                 return;
@@ -6922,9 +8316,10 @@ namespace MFNVRBridge
             ApplyMenuPointerSettings(settingsMenuValues[13] >= 0.5f);
             ApplyInteractionCameraSettings(settingsMenuValues[14] >= 0.5f);
             ApplyPhysicalWeaponSwitchingSettings(settingsMenuValues[18] >= 0.5f);
-            ApplyPlayerHeightSettings(settingsMenuValues[19]);
-            ApplyHeightCalibrationSettings(settingsMenuValues[20] >= 0.5f);
-            ApplyLeftHandedSettings(false);
+            ApplyLeftHandedSettings(settingsMenuValues[19] >= 0.5f);
+            ApplyDualWieldingSettings(settingsMenuValues[20] >= 0.5f);
+            ApplyPlayerHeightSettings(settingsMenuValues[21]);
+            ApplyHeightCalibrationSettings(settingsMenuValues[22] >= 0.5f);
         }
 
         private static Type FindLoadedType(string fullName)

@@ -21,13 +21,7 @@ namespace MFNVR
     {
         public const string PluginGuid = "com.mfnvr.prototype";
         public const string PluginName = "MFNVR";
-        public const string PluginVersion = "1.0.0";
-
-        private enum TurningMode
-        {
-            Snap,
-            Smooth
-        }
+        public const string PluginVersion = "1.1.0";
 
         private const int ReportsToWrite = 8;
         private static MFNVRPlugin instance;
@@ -44,15 +38,11 @@ namespace MFNVR
         private ConfigEntry<float> hudHeightOffsetSetting;
         private ConfigEntry<float> mainMenuDistanceSetting;
         private ConfigEntry<float> mainMenuScaleSetting;
-        private ConfigEntry<TurningMode> turningModeSetting;
-        private ConfigEntry<float> snapAngleSetting;
-        private ConfigEntry<float> smoothTurnSpeedSetting;
         private float activeResolutionScale = 1f;
         private DateTime configLastWriteUtc;
         private float nextConfigFileCheck;
         private bool bridgeSettingsApplied;
         private MethodInfo bridgeSettingsMethod;
-        private bool snapTurnLatched;
         private readonly FrameTiming[] dynamicFrameTimings = new FrameTiming[30];
         private float nextDynamicResolutionCheck;
         private bool dynamicTimingUnavailableReported;
@@ -265,15 +255,6 @@ namespace MFNVR
                 new ConfigDescription("Size multiplier for the fixed main-menu screen.",
                     new AcceptableValueRange<float>(0.25f, 2f)));
 
-            turningModeSetting = userConfig.Bind("Turning", "Mode", TurningMode.Snap,
-                "Turning style. Valid values are Snap and Smooth.");
-            snapAngleSetting = userConfig.Bind("Turning", "SnapAngle", 30.0f,
-                new ConfigDescription("Degrees rotated by each snap turn.",
-                    new AcceptableValueRange<float>(15f, 90f)));
-            smoothTurnSpeedSetting = userConfig.Bind("Turning", "SmoothTurnSpeed", 90.0f,
-                new ConfigDescription("Maximum smooth-turn speed in degrees per second.",
-                    new AcceptableValueRange<float>(30f, 360f)));
-
             activeResolutionScale = resolutionScaleSetting.Value;
             userConfig.Save();
             configLastWriteUtc = File.Exists(configPath)
@@ -451,8 +432,14 @@ namespace MFNVR
             }
 
             var leftStick = ApplyStickDeadzone(new Vector2(leftX, leftY));
-            var rightStick = ApplyStickDeadzone(new Vector2(rightX, rightY));
-            ApplyConfiguredTurning(player, ref rightStick);
+            // Turning is handled from the raw OpenXR stick in the render bridge.
+            // Keep the virtual Xbox horizontal axis neutral so MFN cannot also
+            // apply its vanilla camera turn on top of snap/smooth VR turning.
+            var rightStick = ApplyStickDeadzone(new Vector2(0f, rightY));
+            // MFNVRConfig is the one authoritative VR-turning implementation. Never pass
+            // horizontal Touch-stick look into MFN's vanilla continuous camera path or run
+            // the camera core's obsolete Mode-based turning code alongside it.
+            rightStick.x = 0f;
             var state = new GamepadState
             {
                 leftStick = leftStick,
@@ -471,40 +458,6 @@ namespace MFNVR
                          .WithButton(GamepadButton.Start, menu != 0);
             leftGripPressed = leftGrip > 0.55f;
             InputSystem.QueueStateEvent(touchGamepad, state);
-        }
-
-        private void ApplyConfiguredTurning(Player player, ref Vector2 rightStick)
-        {
-            if (player == null || turningModeSetting == null ||
-                movementControlsEnabledField == null || hardDeactivateField == null ||
-                neckHorizontalField == null || neckHorizontalField.GetValue(player) as Transform == null ||
-                !(bool)movementControlsEnabledField.GetValue(player) ||
-                (bool)hardDeactivateField.GetValue(player) || IsScriptedCameraMove(player))
-            {
-                snapTurnLatched = false;
-                return;
-            }
-
-            var horizontal = rightStick.x;
-            rightStick.x = 0f;
-            if (turningModeSetting.Value == TurningMode.Smooth)
-            {
-                snapTurnLatched = false;
-                if (Mathf.Abs(horizontal) > 0.001f)
-                    player.RotateCamera(horizontal * smoothTurnSpeedSetting.Value * Time.deltaTime, 0f);
-                return;
-            }
-
-            if (Mathf.Abs(horizontal) <= 0.35f)
-            {
-                snapTurnLatched = false;
-                return;
-            }
-            if (!snapTurnLatched && Mathf.Abs(horizontal) >= 0.70f)
-            {
-                player.RotateCamera(Mathf.Sign(horizontal) * snapAngleSetting.Value, 0f);
-                snapTurnLatched = true;
-            }
         }
 
         private void EnsureTouchGamepad()

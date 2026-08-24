@@ -19,7 +19,7 @@ namespace MFNVRConfig
     {
         private const string PluginGuid = "com.mfnvr.config";
         private const string PluginName = "MFNVR Config";
-        private const string PluginVersion = "1.0.0";
+        private const string PluginVersion = "1.1.0";
 
         private static MFNVRConfigPlugin instance;
         private static bool capturedSettingsMenuOpen;
@@ -27,6 +27,8 @@ namespace MFNVRConfig
         private int nextCapturedSettingsProviderAttemptFrame;
         private static float activeResolutionScale = 1f;
         private static Type coreType;
+        private static bool vanillaLookDisabledReported;
+        private static bool configuredTurnReported;
 
         private ConfigFile settings;
         private ConfigEntry<float> resolutionScale;
@@ -47,6 +49,8 @@ namespace MFNVRConfig
         private ConfigEntry<bool> autoRecalibrateHeight;
         private ConfigEntry<bool> menuPointer;
         private ConfigEntry<bool> physicalWeaponSwitching;
+        private ConfigEntry<bool> leftHandedMode;
+        private ConfigEntry<bool> dualWielding;
         private ConfigEntry<bool> smoothTurning;
         private ConfigEntry<float> snapAngle;
         private ConfigEntry<float> smoothSpeed;
@@ -59,6 +63,8 @@ namespace MFNVRConfig
         private MethodInfo applyMenuPointerSettings;
         private MethodInfo applyPhysicalWeaponSwitchingSettings;
         private MethodInfo applyLeftHandedSettings;
+        private MethodInfo applyDualWieldingSettings;
+        private MethodInfo applyTurningSettings;
         private MethodInfo setSettingsMenuOpen;
         private MethodInfo toggleSettingsMenu;
         private MethodInfo tryGetSettingsMenuTracking;
@@ -67,6 +73,7 @@ namespace MFNVRConfig
         private float nextConfigCheck;
         private bool visualSettingsDirty = true;
         private bool snapLatched;
+        private static bool applyingConfiguredTurn;
         private readonly FrameTiming[] frameTimings = new FrameTiming[30];
         private float nextDynamicCheck;
         private bool timingWarningLogged;
@@ -178,6 +185,10 @@ namespace MFNVRConfig
                 "Show a tracked dominant-hand pointer in inventory, toolboxes, and interaction menus. The dominant trigger selects or picks up/places items; dominant-stick click rotates held inventory items.");
             physicalWeaponSwitching = settings.Bind("Controls", "PhysicalWeaponSwitching", true,
                 "When true, dominant grip switches weapons only at physical holsters: dominant hip cycles Wrench/Punctuation and behind the dominant shoulder cycles Rolodexer/Novelist/Conclusion. Normal grip weapon switching is disabled.");
+            leftHandedMode = settings.Bind("Controls", "LeftHandedMode", false,
+                "Use the left controller for weapons, shooting, the menu pointer, inventory placement, interaction selection, and weapon switching. Right trigger opens inventory/toolbox action menus.");
+            dualWielding = settings.Bind("Controls", "DualWielding", false,
+                "Equip and fire an independent weapon in each hand. Physical hip/shoulder weapon switching is always active while enabled, regardless of the PhysicalWeaponSwitching setting.");
             smoothTurning = settings.Bind("Turning", "SmoothTurning", false,
                 "Enable continuous smooth turning. Set false to use snap turning.");
             snapAngle = settings.Bind("Turning", "SnapAngle", 30f,
@@ -235,14 +246,13 @@ namespace MFNVRConfig
             var harmony = new Harmony(PluginGuid);
             harmony.Patch(configureEyes, transpiler: new HarmonyMethod(typeof(MFNVRConfigPlugin),
                 nameof(ScaleEyeDimensions)));
-            var playerUpdate = AccessTools.Method(typeof(Player), "Update");
-            if (playerUpdate == null)
-                throw new MissingMethodException("MFN's player update is unavailable.");
-            harmony.Patch(playerUpdate,
-                prefix: new HarmonyMethod(typeof(MFNVRConfigPlugin),
-                    nameof(SuppressVanillaVrTurningPrefix)),
-                postfix: new HarmonyMethod(typeof(MFNVRConfigPlugin),
-                    nameof(ApplyConfiguredTurningPostfix)));
+            var legacyTurning = coreType.GetMethod("ApplyConfiguredTurning",
+                BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public |
+                BindingFlags.NonPublic);
+            if (legacyTurning != null)
+                harmony.Patch(legacyTurning,
+                    prefix: new HarmonyMethod(typeof(MFNVRConfigPlugin),
+                        nameof(SuppressLegacyCoreTurningPrefix)));
             var onscreenCursorAwake = AccessTools.Method(typeof(OnscreenCursor),
                 nameof(OnscreenCursor.Awake));
             var onscreenCursorVisible = AccessTools.Method(typeof(OnscreenCursor),
@@ -275,6 +285,29 @@ namespace MFNVRConfig
             ApplyVisualSettings();
             UpdateDynamicResolution();
             UpdateVrSettingsMenu();
+            if (Player.current != null)
+            {
+                try
+                {
+                    // Turning itself runs outside Player.Update so the stable camera core
+                    // remains the sole owner of the launch-critical OpenXR hook.
+                }
+                catch (Exception exception)
+                {
+                    if (Time.frameCount >= nextTurningWarningFrame)
+                    {
+                        nextTurningWarningFrame = Time.frameCount + 240;
+                        Logger.LogWarning($"Configured turning was skipped safely: {exception.Message}");
+                    }
+                }
+            }
+        }
+
+        private void LateUpdate()
+        {
+            // Turning runs in the render bridge's proven per-player hook. Keeping the
+            // companion out of Player.Update avoids Harmony wrapper conflicts with the
+            // stable camera core.
         }
 
         private void OnDestroy()
@@ -345,13 +378,19 @@ namespace MFNVRConfig
                     BindingFlags.Static | BindingFlags.Public);
             applyLeftHandedSettings = applyLeftHandedSettings ?? bridge?.GetMethod(
                 "ApplyLeftHandedSettings", BindingFlags.Static | BindingFlags.Public);
+            applyDualWieldingSettings = applyDualWieldingSettings ?? bridge?.GetMethod(
+                "ApplyDualWieldingSettings", BindingFlags.Static | BindingFlags.Public);
+            applyTurningSettings = applyTurningSettings ?? bridge?.GetMethod(
+                "ApplyTurningSettings", BindingFlags.Static | BindingFlags.Public);
             if (applyBridgeSettings == null || applyUiScreenSettings == null ||
                 applyInteractionCameraSettings == null ||
                 applyPlayerHeightSettings == null ||
                 applyHeightCalibrationSettings == null ||
                 applyMenuPointerSettings == null ||
                 applyPhysicalWeaponSwitchingSettings == null ||
-                applyLeftHandedSettings == null)
+                applyLeftHandedSettings == null ||
+                applyDualWieldingSettings == null ||
+                applyTurningSettings == null)
                 return;
             applyBridgeSettings.Invoke(null, new object[]
             {
@@ -374,9 +413,12 @@ namespace MFNVRConfig
             {
                 physicalWeaponSwitching.Value
             });
-            // The implementation remains in the bridge for a future release, but the
-            // unfinished mode is deliberately unavailable to players for now.
-            applyLeftHandedSettings.Invoke(null, new object[] { false });
+            applyLeftHandedSettings.Invoke(null, new object[] { leftHandedMode.Value });
+            applyDualWieldingSettings.Invoke(null, new object[] { dualWielding.Value });
+            applyTurningSettings.Invoke(null, new object[]
+            {
+                smoothTurning.Value, snapAngle.Value, smoothSpeed.Value
+            });
             visualSettingsDirty = false;
         }
 
@@ -490,7 +532,7 @@ namespace MFNVRConfig
         public static bool GetVrSettingsMenuValues(float[] values)
         {
             var plugin = instance;
-            if (plugin == null || values == null || values.Length < 21)
+            if (plugin == null || values == null || values.Length < 23)
                 return false;
             // The captured menu is also the user's live config editor. Always refresh
             // from the real BepInEx config file when the menu opens so hand edits made
@@ -522,8 +564,10 @@ namespace MFNVRConfig
             values[16] = plugin.snapAngle.Value;
             values[17] = plugin.smoothSpeed.Value;
             values[18] = plugin.physicalWeaponSwitching.Value ? 1f : 0f;
-            values[19] = plugin.playerHeightOffset.Value;
-            values[20] = plugin.autoRecalibrateHeight.Value ? 1f : 0f;
+            values[19] = plugin.leftHandedMode.Value ? 1f : 0f;
+            values[20] = plugin.dualWielding.Value ? 1f : 0f;
+            values[21] = plugin.playerHeightOffset.Value;
+            values[22] = plugin.autoRecalibrateHeight.Value ? 1f : 0f;
             return true;
         }
 
@@ -554,8 +598,10 @@ namespace MFNVRConfig
                 case 16: entry = plugin.snapAngle; entry.BoxedValue = Mathf.Clamp(value, 15f, 90f); break;
                 case 17: entry = plugin.smoothSpeed; entry.BoxedValue = Mathf.Clamp(value, 30f, 360f); break;
                 case 18: entry = plugin.physicalWeaponSwitching; entry.BoxedValue = value >= 0.5f; break;
-                case 19: entry = plugin.playerHeightOffset; entry.BoxedValue = Mathf.Clamp(value, -5f, 5f); break;
-                case 20: entry = plugin.autoRecalibrateHeight; entry.BoxedValue = value >= 0.5f; break;
+                case 19: entry = plugin.leftHandedMode; entry.BoxedValue = value >= 0.5f; break;
+                case 20: entry = plugin.dualWielding; entry.BoxedValue = value >= 0.5f; break;
+                case 21: entry = plugin.playerHeightOffset; entry.BoxedValue = Mathf.Clamp(value, -5f, 5f); break;
+                case 22: entry = plugin.autoRecalibrateHeight; entry.BoxedValue = value >= 0.5f; break;
                 default: return false;
             }
             plugin.CommitExternalSettingsChange(entry);
@@ -872,6 +918,8 @@ namespace MFNVRConfig
             AddVrSlider(3, "Smooth Turn Speed", smoothSpeed, 30f, 360f);
 
             AddVrToggle(4, "Physical Weapon Switching", physicalWeaponSwitching);
+            AddVrToggle(4, "Left-Handed Mode", leftHandedMode);
+            AddVrToggle(4, "Dual Wielding", dualWielding);
             AddVrSlider(4, "Player Height", playerHeightOffset, -5f, 5f);
             AddVrToggle(4, "Auto Recalibrate Height", autoRecalibrateHeight);
             EnsureVrSettingsPointer();
@@ -1259,7 +1307,44 @@ namespace MFNVRConfig
             // only horizontal gamepad look; mouse look and every other action remain live.
             var horizontalLook = __instance.movementControls.Movement.LookHorizontalGamepad;
             if (horizontalLook.enabled)
+            {
                 horizontalLook.Disable();
+                if (!vanillaLookDisabledReported)
+                {
+                    vanillaLookDisabledReported = true;
+                    instance.Logger.LogInfo(
+                        "MFN LookHorizontalGamepad disabled; vanilla continuous joystick yaw cannot run.");
+                }
+            }
+        }
+
+        private static bool SuppressLegacyCoreTurningPrefix(ref Vector2 rightStick)
+        {
+            // The companion applies the selected mode once from its own Update. Keep the
+            // virtual gamepad's horizontal look neutral so neither MFN nor the old camera-core
+            // Mode setting can add a second continuous rotation.
+            rightStick.x = 0f;
+            return false;
+        }
+
+        private static void FilterVanillaHorizontalRotationPrefix(Player __instance, ref float byY)
+        {
+            if (instance == null || applyingConfiguredTurn || __instance == null ||
+                __instance != Player.current)
+                return;
+
+            // Preserve MFN's explicit 90/180-degree scripted rotations. For ordinary camera
+            // input, remove only yaw and leave byX untouched so vertical mouse/gamepad input is
+            // not disturbed. MFNVR's own turn is marked by applyingConfiguredTurn and passes
+            // through unchanged.
+            if ((instance.rotating180Field != null &&
+                 (bool)instance.rotating180Field.GetValue(__instance)) ||
+                (instance.rotatingRightField != null &&
+                 (bool)instance.rotatingRightField.GetValue(__instance)) ||
+                (instance.rotatingLeftField != null &&
+                 (bool)instance.rotatingLeftField.GetValue(__instance)))
+                return;
+            byY = 0f;
         }
 
         private static void ApplyConfiguredTurningPostfix(Player __instance)
@@ -1294,7 +1379,7 @@ namespace MFNVRConfig
             {
                 snapLatched = false;
                 if (Mathf.Abs(stick.x) > 0.001f)
-                    player.RotateCamera(stick.x * smoothSpeed.Value * Time.deltaTime, 0f);
+                    ApplyConfiguredYaw(player, stick.x * smoothSpeed.Value * Time.deltaTime);
                 return;
             }
             if (Mathf.Abs(stick.x) <= 0.35f)
@@ -1304,23 +1389,40 @@ namespace MFNVRConfig
             }
             if (!snapLatched && Mathf.Abs(stick.x) >= 0.70f)
             {
-                player.RotateCamera(Mathf.Sign(stick.x) * snapAngle.Value, 0f);
+                ApplyConfiguredYaw(player, Mathf.Sign(stick.x) * snapAngle.Value);
                 snapLatched = true;
             }
+        }
+
+        private static void ApplyConfiguredYaw(Player player, float degrees)
+        {
+            applyingConfiguredTurn = true;
+            try
+            {
+                player.RotateCamera(degrees, 0f);
+                if (!configuredTurnReported)
+                {
+                    configuredTurnReported = true;
+                    instance?.Logger.LogInfo(
+                        $"MFNVR configured turn applied ({degrees:0.0} degrees). Smooth={instance?.smoothTurning.Value}.");
+                }
+            }
+            finally { applyingConfiguredTurn = false; }
         }
 
         private bool CanTurn(Player player)
         {
             if (vrSettingsVisible || capturedSettingsMenuOpen)
                 return false;
-            if (player == null || movementEnabledField == null || hardDeactivateField == null ||
-                neckHorizontalField == null || neckHorizontalField.GetValue(player) as Transform == null)
+            if (player == null)
                 return false;
-            if (!(bool)movementEnabledField.GetValue(player) || (bool)hardDeactivateField.GetValue(player))
+            // MFN's hard-deactivate and scripted-rotation flags are also used transiently by
+            // ordinary gameplay/VR camera plumbing, so treating any of them as a global turn
+            // lock rejects valid stick input. The movement-enabled flag is the authoritative
+            // gameplay gate and still prevents turning while MFN has controls disabled.
+            if (movementEnabledField != null && !(bool)movementEnabledField.GetValue(player))
                 return false;
-            return !(rotating180Field != null && (bool)rotating180Field.GetValue(player)) &&
-                   !(rotatingRightField != null && (bool)rotatingRightField.GetValue(player)) &&
-                   !(rotatingLeftField != null && (bool)rotatingLeftField.GetValue(player));
+            return true;
         }
 
         private static Vector2 ApplyDeadzone(Vector2 value)
