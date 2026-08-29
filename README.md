@@ -13,7 +13,7 @@ A VR mod for **My Friendly Neighborhood** that brings full 6DOF head tracking an
 
 ## Installation
 
-1. Download `MFNVR-v1.0.0.zip` from the GitHub release.
+1. Download `MFNVR-v1.1.1.zip` from the GitHub release.
 2. In Steam, right-click *My Friendly Neighborhood*, select **Manage > Browse local files**, and close the game.
 3. Extract the contents of the ZIP directly into the game's root folder. The `BepInEx` folder in the archive should end up beside `My Friendly Neighborhood.exe`.
 4. Select the OpenXR runtime you want to use:
