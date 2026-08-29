@@ -21,7 +21,7 @@ namespace MFNVR
     {
         public const string PluginGuid = "com.mfnvr.prototype";
         public const string PluginName = "MFNVR";
-        public const string PluginVersion = "1.1.0";
+        public const string PluginVersion = "1.1.1";
 
         private const int ReportsToWrite = 8;
         private static MFNVRPlugin instance;

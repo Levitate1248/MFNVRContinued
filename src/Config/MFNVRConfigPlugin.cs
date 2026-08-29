@@ -19,7 +19,7 @@ namespace MFNVRConfig
     {
         private const string PluginGuid = "com.mfnvr.config";
         private const string PluginName = "MFNVR Config";
-        private const string PluginVersion = "1.1.0";
+        private const string PluginVersion = "1.1.1";
 
         private static MFNVRConfigPlugin instance;
         private static bool capturedSettingsMenuOpen;

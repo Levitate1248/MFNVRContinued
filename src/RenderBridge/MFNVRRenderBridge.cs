@@ -51,6 +51,7 @@ namespace MFNVRBridge
         private static bool leftHandedMode;
         private static int DominantHandIndex => leftHandedMode ? 0 : 1;
         private static int SupportHandIndex => leftHandedMode ? 1 : 0;
+        private const float LeftGunCrosshairOffset = 0.30f;
         private static bool settingsMenuOpen;
         private static bool settingsMenuPausedTime;
         private static float settingsMenuPreviousTimeScale = 1f;
@@ -4226,7 +4227,7 @@ namespace MFNVRBridge
                 : leftAimWorldRotation;
             var direction = Quaternion.AngleAxis(GunAimYawCorrectionDegrees,
                 rotation * Vector3.up) * (rotation * Vector3.forward);
-            return direction.normalized;
+            return GetPhysicalHandGunDirection(direction.normalized, SupportHandIndex);
         }
 
         private static Vector3 GetOffHandTarget(Vector3 origin, Vector3 direction)
@@ -4302,6 +4303,7 @@ namespace MFNVRBridge
             if (nextDirection.sqrMagnitude < 0.5f)
                 nextDirection = Vector3.forward;
             nextDirection.Normalize();
+            nextDirection = GetPhysicalHandGunDirection(nextDirection, DominantHandIndex);
 
             // Reticle, late hand pose and projectile hooks can request the same ray several
             // times in one frame. Reuse it unless the late controller sample actually moved.
@@ -4889,6 +4891,20 @@ namespace MFNVRBridge
             var direction = GetOffHandFireDirection();
             offHandMuzzleSight.transform.position = origin + direction * aimingDotDistance;
             offHandMuzzleSight.transform.localScale = Vector3.one * aimingDotSize;
+        }
+
+        private static Vector3 GetPhysicalHandGunDirection(Vector3 direction,
+            int physicalHandIndex)
+        {
+            if (physicalHandIndex != 0)
+                return direction;
+
+            // Aim the physical left gun through the same laterally corrected point
+            // used by its yellow world-space sight. This changes only the ray, not
+            // the tracked weapon/arm transform.
+            var distance = Mathf.Max(0.01f, aimingDotDistance);
+            return (direction * distance +
+                motionRigRotation * (Vector3.left * LeftGunCrosshairOffset)).normalized;
         }
 
         private static void HideOffHandMuzzleSight()

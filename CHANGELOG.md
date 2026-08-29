@@ -1,5 +1,3 @@
-# MFNVR v1.1.0 — 2026-08-24
+# MFNVR v1.1.1 — 2026-08-29
 
-- Added optional dual wielding with independent left- and right-hand firing.
-- Added left-handed mode option.
-- Fixed snap turning.
+- Made the left gun more accurate.
