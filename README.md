@@ -1,7 +1,8 @@
 # MFNVR
 
-A VR mod for **My Friendly Neighborhood** that brings full 6DOF head tracking and motion controller support to the game.
+A continuation of my VR mod for **My Friendly Neighborhood** that brings full 6DOF head tracking and motion controller support to the game.
 
+The reason for the continuation is my old Github account was lost after getting my PC hacked and factory resetting.
 
 <img width="518" height="222" alt="MFNVR" src="https://github.com/user-attachments/assets/d5604352-5471-4290-8fdf-664fc0fa065d" />
 
